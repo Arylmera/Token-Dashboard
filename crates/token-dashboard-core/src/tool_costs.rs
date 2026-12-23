@@ -62,8 +62,8 @@ pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostRepo
     // earlier correlated-subquery form (SELECT COUNT(*) per row) was O(N²)
     // on tool_calls and hung the endpoint for users with large histories.
     let mut sibling_stmt = conn.prepare(
-        "SELECT message_uuid, COUNT(*) FROM tool_calls \
-         WHERE substr(timestamp, 1, 10) >= date('now', ?1) \
+        "SELECT message_uuid, COUNT(*) FROM tool_calls INDEXED BY idx_tools_usage \
+         WHERE timestamp >= date('now', ?1) \
          GROUP BY message_uuid",
     )?;
     let mut sibling_counts: HashMap<String, i64> = HashMap::new();
@@ -74,6 +74,8 @@ pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostRepo
         sibling_counts.insert(uuid, cnt);
     }
 
+    // Only assistant messages carry a model, so the LEFT JOIN prices the rest
+    // at 0 without reading them.
     let mut stmt = conn.prepare(
         "SELECT tc.tool_name, \
                 COALESCE(tc.is_error, 0), \
@@ -81,9 +83,9 @@ pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostRepo
                 m.model, \
                 COALESCE(m.output_tokens, 0), \
                 tc.message_uuid \
-         FROM tool_calls tc \
-         JOIN messages m ON m.uuid = tc.message_uuid \
-         WHERE substr(tc.timestamp, 1, 10) >= date('now', ?1)",
+         FROM tool_calls tc INDEXED BY idx_tools_usage \
+         LEFT JOIN messages m INDEXED BY idx_messages_parent ON m.uuid = tc.message_uuid AND m.type = 'assistant' \
+         WHERE tc.timestamp >= date('now', ?1)",
     )?;
     let rows = stmt.query_map(rusqlite::params![offset], |r| {
         Ok((

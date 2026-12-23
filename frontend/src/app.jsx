@@ -21,6 +21,7 @@ import {
   themeIndexFromId,
   themeIndexFromStorage,
 } from "./theme.js";
+import { bootPrefs, loadPrefs } from "./boot-prefs.js";
 import { AmbientLayer } from "./components/ambient-canvas.jsx";
 import { NavRail } from "./components/nav-rail.jsx";
 import { ThemeBanner, CockpitHud, useCockpitBrackets } from "./components/special-chrome.jsx";
@@ -78,11 +79,11 @@ const useHashRouter = (initialTab, lockTab) => {
 const useRangeReload = (range, provider, multiProviderEnabled) => {
   const [, setNonce] = useState(0);
   useEffect(() => {
-    if (!window.RELOAD_DATA) return;
+    if (!window.RELOAD_RANGE) return;
     let cancelled = false;
     const effective = multiProviderEnabled ? provider : "all";
     if (window.SET_PROVIDER) window.SET_PROVIDER(effective);
-    window.RELOAD_DATA(range).then(() => {
+    window.RELOAD_RANGE(range).then(() => {
       if (!cancelled) setNonce((n) => n + 1);
     });
     return () => { cancelled = true; };
@@ -97,10 +98,9 @@ const useRangeReload = (range, provider, multiProviderEnabled) => {
 };
 
 const useMultiProviderPref = () => {
-  const [enabled, setEnabled] = useState(false);
-  const refresh = () => {
-    fetch("/api/preferences", { cache: "no-store" })
-      .then((r) => r.json())
+  const [enabled, setEnabled] = useState(() => !!bootPrefs()?.multi_provider_enabled);
+  const refresh = (load) => {
+    load()
       .then((d) => {
         if (d && typeof d.multi_provider_enabled === "boolean") {
           setEnabled(d.multi_provider_enabled);
@@ -109,14 +109,14 @@ const useMultiProviderPref = () => {
       .catch(() => {});
   };
   useEffect(() => {
-    refresh();
+    refresh(loadPrefs);
     // Settings page triggers RELOAD_STATIC after toggling — piggyback on the
     // same signal so the topbar reflects the change without a full reload.
     const prev = window.RELOAD_STATIC;
     if (typeof prev === "function") {
       window.RELOAD_STATIC = async (...args) => {
         const out = await prev.apply(window, args);
-        refresh();
+        refresh(() => fetch("/api/preferences", { cache: "no-store" }).then((r) => r.json()));
         return out;
       };
       return () => { window.RELOAD_STATIC = prev; };
@@ -126,7 +126,10 @@ const useMultiProviderPref = () => {
 };
 
 const useTheme = () => {
-  const [themeIdx, setThemeIdx] = useState(themeIndexFromStorage);
+  const [themeIdx, setThemeIdx] = useState(() => {
+    const i = themeIndexFromId(bootPrefs()?.theme);
+    return i >= 0 ? i : themeIndexFromStorage();
+  });
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => {
     applyThemeClass(themeIdx);
@@ -138,8 +141,7 @@ const useTheme = () => {
   // theme on mount and reconcile if it differs.
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/preferences", { cache: "no-store" })
-      .then((r) => r.json())
+    loadPrefs()
       .then((d) => {
         if (cancelled) return;
         const i = themeIndexFromId(d && d.theme);
@@ -155,8 +157,7 @@ const useTheme = () => {
 const useGlassBootstrap = () => {
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/preferences")
-      .then((r) => r.json())
+    loadPrefs()
       .then((d) => {
         if (cancelled) return;
         const root = document.querySelector(".dir-a-root");

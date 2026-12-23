@@ -51,9 +51,9 @@ pub fn cache_trend<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<CacheTr
                 COALESCE(SUM(cache_read_tokens), 0), \
                 COALESCE(SUM(cache_create_5m_tokens), 0), \
                 COALESCE(SUM(cache_create_1h_tokens), 0) \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type = 'assistant' \
-           AND substr(timestamp, 1, 10) >= date('now', ?1) \
+           AND timestamp >= date('now', ?1) \
          GROUP BY day ORDER BY day",
     )?;
     let rows = stmt.query_map(params![offset], |r| {

@@ -9,12 +9,14 @@
 //! All SQL reads from `messages` / `tool_calls` directly (the
 //! `messages_all` view passthrough lands with the ATTACH layer).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+
+use crate::queries::open_ro;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tip {
@@ -112,21 +114,15 @@ fn is_dismissed(conn: &Connection, k: &str) -> rusqlite::Result<bool> {
     Ok((now - ts) < 14.0 * 86_400.0)
 }
 
-fn open<P: AsRef<Path>>(db: P) -> rusqlite::Result<Connection> {
-    let c = Connection::open(db.as_ref())?;
-    c.busy_timeout(std::time::Duration::from_secs(30))?;
-    Ok(c)
-}
-
 fn cache_discipline_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> {
     let since = iso_days_ago(today, 7);
-    let conn = open(db)?;
+    let conn = open_ro(db)?;
     let mut out = Vec::new();
     let mut stmt = conn.prepare(
         "SELECT project_slug, \
                 SUM(cache_read_tokens) AS cr, \
                 SUM(input_tokens + cache_create_5m_tokens + cache_create_1h_tokens) AS rebuild \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND timestamp >= ? \
          GROUP BY project_slug \
          HAVING (cr + rebuild) > 100000",
@@ -172,12 +168,12 @@ fn cache_discipline_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result
 
 fn repeated_target_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> {
     let since = iso_days_ago(today, 7);
-    let conn = open(db)?;
+    let conn = open_ro(db)?;
     let mut out = Vec::new();
 
     let mut stmt = conn.prepare(
         "SELECT project_slug, target, COUNT(*) AS n, COUNT(DISTINCT session_id) AS sessions \
-         FROM tool_calls \
+         FROM tool_calls INDEXED BY idx_tools_usage \
          WHERE tool_name IN ('Read','Edit','Write') AND timestamp >= ? \
          GROUP BY project_slug, target HAVING n > 10 \
          ORDER BY n DESC LIMIT 10",
@@ -214,7 +210,7 @@ fn repeated_target_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<
 
     let mut stmt = conn.prepare(
         "SELECT project_slug, target, COUNT(*) AS n \
-         FROM tool_calls \
+         FROM tool_calls INDEXED BY idx_tools_usage \
          WHERE tool_name='Bash' AND timestamp >= ? \
          GROUP BY project_slug, target HAVING n > 15 \
          ORDER BY n DESC LIMIT 10",
@@ -248,14 +244,14 @@ fn repeated_target_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<
 
 fn right_size_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> {
     let since = iso_days_ago(today, 7);
-    let conn = open(db)?;
+    let conn = open_ro(db)?;
     let mut out = Vec::new();
     let mut stmt = conn.prepare(
         "SELECT project_slug, \
                 COUNT(*) AS n, \
                 SUM(input_tokens+cache_create_5m_tokens+cache_create_1h_tokens) AS in_tok, \
                 SUM(output_tokens) AS out_tok \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND model LIKE '%opus%' \
            AND output_tokens < 500 AND is_sidechain = 0 \
            AND timestamp >= ? \
@@ -322,12 +318,12 @@ fn right_size_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<T
 
 fn outlier_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> {
     let since = iso_days_ago(today, 7);
-    let conn = open(db)?;
+    let conn = open_ro(db)?;
     let mut out = Vec::new();
 
     let mut stmt = conn.prepare(
         "SELECT project_slug, COUNT(*) AS n, AVG(result_tokens) AS avg_t \
-         FROM tool_calls \
+         FROM tool_calls INDEXED BY idx_tools_usage \
          WHERE tool_name='_tool_result' AND result_tokens > 50000 AND timestamp >= ? \
          GROUP BY project_slug",
     )?;
@@ -406,7 +402,7 @@ fn outlier_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>
 
 fn waste_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> {
     let since = iso_days_ago(today, 7);
-    let conn = open(db)?;
+    let conn = open_ro(db)?;
     let mut out = Vec::new();
 
     let mut stmt = conn.prepare(
@@ -455,7 +451,7 @@ fn waste_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> 
     let mut stmt = conn.prepare(
         "SELECT project_slug, COUNT(*) AS n, \
                 SUM(input_tokens + cache_create_5m_tokens + cache_create_1h_tokens) AS in_tok \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND is_sidechain=0 \
            AND output_tokens < 100 \
            AND (input_tokens + cache_create_5m_tokens + cache_create_1h_tokens) > 5000 \
@@ -497,7 +493,7 @@ fn waste_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> 
 }
 
 fn stuck_loop_tips<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<Tip>> {
-    let conn = open(db)?;
+    let conn = open_ro(db)?;
     let runs = crate::loop_detector::detect(&conn, 4, 7)?;
     let mut out = Vec::new();
     if runs.is_empty() {
@@ -567,26 +563,41 @@ fn stuck_loop_tips<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<Tip>> {
     Ok(out)
 }
 
-fn project_cwds<P: AsRef<Path>>(db: P) -> rusqlite::Result<HashMap<String, String>> {
-    let conn = open(db)?;
-    let mut stmt = conn.prepare(
-        "SELECT project_slug, MAX(timestamp) AS ts, cwd \
-         FROM messages \
-         WHERE cwd IS NOT NULL AND cwd != '' \
-         GROUP BY project_slug",
+/// Working directory of each project in `slugs`, from its latest message
+/// that has one. Looked up per project: aggregating it over `messages` read
+/// the whole table to serve the handful of projects a tip mentions.
+fn project_cwds<P: AsRef<Path>>(
+    db: P,
+    slugs: &BTreeSet<String>,
+) -> rusqlite::Result<HashMap<String, String>> {
+    let conn = open_ro(db)?;
+    // The rollup knows when the project was last active, which lets the
+    // timestamp index find the message directly. That message may lack a cwd,
+    // hence the slower fallback over the project's rows.
+    let mut at_last_ts = conn.prepare(
+        "SELECT cwd FROM messages \
+         WHERE timestamp = (SELECT MAX(last_ts) FROM usage_hourly WHERE project_slug = ?1) \
+           AND project_slug = ?1 AND cwd != '' LIMIT 1",
+    )?;
+    let mut latest = conn.prepare(
+        "SELECT cwd FROM messages WHERE project_slug = ?1 AND cwd != '' \
+         ORDER BY timestamp DESC LIMIT 1",
     )?;
     let mut out = HashMap::new();
-    let mut rows = stmt.query([])?;
-    while let Some(r) = rows.next()? {
-        let slug: String = r.get(0)?;
-        let cwd: String = r.get(2)?;
-        out.insert(slug, cwd);
+    for slug in slugs {
+        let mut cwd: Option<String> = at_last_ts.query_row([slug], |r| r.get(0)).optional()?;
+        if cwd.is_none() {
+            cwd = latest.query_row([slug], |r| r.get(0)).optional()?;
+        }
+        if let Some(cwd) = cwd {
+            out.insert(slug.clone(), cwd);
+        }
     }
     Ok(out)
 }
 
 fn anomaly_tips<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<Tip>> {
-    let conn = open(db.as_ref())?;
+    let conn = open_ro(db.as_ref())?;
     let rows = crate::anomaly::detect(&conn, 30, 3.0)?;
     let Some(worst) = rows.into_iter().next() else {
         return Ok(Vec::new());
@@ -645,11 +656,45 @@ pub fn all_tips<P: AsRef<Path>>(db: P, today_iso: Option<&str>) -> rusqlite::Res
     tips.extend(waste_tips(db.as_ref(), today)?);
     tips.extend(stuck_loop_tips(db.as_ref())?);
     tips.extend(anomaly_tips(db.as_ref())?);
-    let cwds = project_cwds(db.as_ref())?;
+    let slugs = tips.iter().filter_map(|t| t.project_slug.clone()).collect();
+    let cwds = project_cwds(db.as_ref(), &slugs)?;
     for t in &mut tips {
         if let Some(slug) = &t.project_slug {
             t.project_cwd = cwds.get(slug).cloned();
         }
     }
     Ok(tips)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_cwd_is_the_latest_non_empty_one() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        crate::db::init_db(f.path()).unwrap();
+        let c = Connection::open(f.path()).unwrap();
+        for (uuid, slug, ts, cwd) in [
+            ("a1", "pa", "2026-12-01T10:00:00Z", Some("old")),
+            ("a2", "pa", "2026-12-01T11:00:00Z", Some("new")),
+            // Latest message without a cwd: falls back to the one before.
+            ("b1", "pb", "2026-12-01T10:00:00Z", Some("kept")),
+            ("b2", "pb", "2026-12-01T11:00:00Z", None),
+            // Same instant as pa's latest: must not leak across projects.
+            ("c1", "pc", "2026-12-01T11:00:00Z", Some("other")),
+            ("d1", "pd", "2026-12-01T10:00:00Z", None),
+        ] {
+            c.execute(
+                "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, cwd) \
+                 VALUES (?, 's', ?, 'user', ?, ?)",
+                rusqlite::params![uuid, slug, ts, cwd],
+            )
+            .unwrap();
+        }
+        let slugs = ["pa", "pb", "pd"].map(String::from).into();
+        let got = project_cwds(f.path(), &slugs).unwrap();
+        let want = [("pa", "new"), ("pb", "kept")].map(|(k, v)| (k.to_string(), v.to_string()));
+        assert_eq!(got, HashMap::from(want));
+    }
 }

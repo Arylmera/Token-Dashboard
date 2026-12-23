@@ -244,7 +244,7 @@ fn resolve_5h_window(
     }
     let first: Option<String> = conn
         .query_row(
-            "SELECT MIN(timestamp) FROM messages \
+            "SELECT MIN(timestamp) FROM messages INDEXED BY idx_messages_usage \
              WHERE type='assistant' AND timestamp >= datetime('now', '-5 hours')",
             [],
             |row| row.get::<_, Option<String>>(0),
@@ -307,7 +307,7 @@ fn used_since(
     let mut stmt = conn.prepare(
         "SELECT model, \
                 SUM(input_tokens + output_tokens + cache_create_5m_tokens + cache_create_1h_tokens) \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND timestamp >= ? AND model IS NOT NULL \
          GROUP BY model",
     )?;

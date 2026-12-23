@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { D } from "../data-store.js";
 import { DateInput } from "./date-input.jsx";
 import { getThemedCopy } from "../themed-copy.js";
 import { getTauriWindow } from "../tauri-window.js";
@@ -135,7 +136,7 @@ export const Topbar = ({ range, setRange, provider = "all", setProvider, themeId
             : "Time since the dashboard last received fresh data"
         }
       >
-        {lastRefresh.label}
+        {D.loading ? "loading reports…" : lastRefresh.label}
       </span>
     </div>
     <div className="a-topbar-actions" data-tauri-drag-region="false">

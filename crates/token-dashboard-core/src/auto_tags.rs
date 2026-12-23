@@ -51,7 +51,7 @@ pub fn derive_git_tag(slug: &str) -> Option<String> {
 pub fn backfill_all(conn: &Connection) -> rusqlite::Result<usize> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT m.session_id, m.project_slug \
-         FROM messages m \
+         FROM usage_hourly m \
          WHERE m.session_id NOT IN (SELECT session_id FROM session_auto_tag_log)",
     )?;
     let rows = stmt

@@ -25,7 +25,7 @@ pub fn worst(conn: &Connection, min_chars: u32, top: u32) -> rusqlite::Result<Ve
         "SELECT u.session_id, u.timestamp, u.prompt_chars, u.prompt_text, \
                 a.model, a.output_tokens \
          FROM messages u \
-         JOIN messages a ON a.parent_uuid = u.uuid AND a.type = 'assistant' \
+         JOIN messages a NOT INDEXED ON a.parent_uuid = u.uuid AND a.type = 'assistant' \
          WHERE u.type = 'user' AND u.prompt_chars >= ?1 \
          ORDER BY (CAST(u.prompt_chars AS REAL) / MAX(a.output_tokens, 1)) DESC \
          LIMIT ?2",

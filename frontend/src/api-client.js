@@ -110,6 +110,8 @@ const withProvider = (url) => {
 //   url(ctx)  — URL builder, given { rangeSince, range }
 //   trigger   — "any" | "static" | "sessions" | "projects" | "models" | "days"
 //   windowSince(range) — only for ["days"]; returns ISO since-bound or null
+//   first      — needed by the first screen; the bootstrap paints once these land
+//                (never a route that writes: it can wait on the running scan)
 //   fallback() — only for endpoints that may legitimately 404 / error; called on fetch failure
 //
 // loadAll runs every entry. (Tasks 4–5 add loadDelta + loadStatic.)
@@ -118,25 +120,25 @@ const withProvider = (url) => {
 const SLOW_MS = 10 * 60_000;
 
 const REG = [
-  { key: "overviewAll",   trigger: "any",   url: () => withProvider("/api/overview") },
-  { key: "overview30",    trigger: "days",  windowSince: () => isoDaysAgo(30), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(30))}`) },
-  { key: "overview7",     trigger: "days",  windowSince: () => isoDaysAgo(7),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(7))}`) },
-  { key: "overviewToday", trigger: "days",  windowSince: () => isoDaysAgo(0),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(0))}`) },
-  { key: "overviewYday",  trigger: "days",  windowSince: () => isoDaysAgo(1),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(1))}&until=${encodeURIComponent(isoDaysAgo(0))}`) },
-  { key: "overviewRange", trigger: "days",  windowSince: (r) => r, url: ({ rangeSince, rangeUntil }) => withProvider(`/api/overview${rangeQuery(rangeSince, rangeUntil)}`) },
-  { key: "overviewPlus",  trigger: "days",  windowSince: () => _plusSince(), url: ({ plusSince }) => withProvider(`/api/overview${plusSince ? `?since=${encodeURIComponent(plusSince)}` : ""}`) },
-  { key: "daily",         trigger: "days",  windowSince: (r) => r, url: ({ rangeSince, rangeUntil }) => withProvider(`/api/daily${rangeQuery(rangeSince, rangeUntil)}`) },
-  { key: "dailyPlus",     trigger: "days",  windowSince: () => _plusSince(), url: ({ plusSince }) => withProvider(`/api/daily${plusSince ? `?since=${encodeURIComponent(plusSince)}` : ""}`) },
-  { key: "projects",      trigger: "projects", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/projects${rangeQuery(rangeSince, rangeUntil)}`) },
+  { key: "overviewAll", first: true,   trigger: "any",   url: () => withProvider("/api/overview") },
+  { key: "overview30", first: true,    trigger: "days",  windowSince: () => isoDaysAgo(30), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(30))}`) },
+  { key: "overview7", first: true,     trigger: "days",  windowSince: () => isoDaysAgo(7),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(7))}`) },
+  { key: "overviewToday", first: true, trigger: "days",  windowSince: () => isoDaysAgo(0),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(0))}`) },
+  { key: "overviewYday", first: true,  trigger: "days",  windowSince: () => isoDaysAgo(1),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(1))}&until=${encodeURIComponent(isoDaysAgo(0))}`) },
+  { key: "overviewRange", first: true, trigger: "days",  windowSince: (r) => r, url: ({ rangeSince, rangeUntil }) => withProvider(`/api/overview${rangeQuery(rangeSince, rangeUntil)}`) },
+  { key: "overviewPlus", first: true,  trigger: "days",  windowSince: () => _plusSince(), url: ({ plusSince }) => withProvider(`/api/overview${plusSince ? `?since=${encodeURIComponent(plusSince)}` : ""}`) },
+  { key: "daily", first: true,         trigger: "days",  windowSince: (r) => r, url: ({ rangeSince, rangeUntil }) => withProvider(`/api/daily${rangeQuery(rangeSince, rangeUntil)}`) },
+  { key: "dailyPlus", first: true,     trigger: "days",  windowSince: () => _plusSince(), url: ({ plusSince }) => withProvider(`/api/daily${plusSince ? `?since=${encodeURIComponent(plusSince)}` : ""}`) },
+  { key: "projects", first: true,      trigger: "projects", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/projects${rangeQuery(rangeSince, rangeUntil)}`) },
   { key: "tools",         trigger: "any",   url: ({ rangeSince, rangeUntil }) => withProvider(`/api/tools${rangeQuery(rangeSince, rangeUntil)}`) },
   { key: "sessionsRaw",   trigger: "sessions", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/sessions${rangeQuery(rangeSince, rangeUntil)}${rangeQuery(rangeSince, rangeUntil) ? "&" : "?"}limit=50`) },
   { key: "topSessionsRaw", trigger: "sessions", url: () => withProvider(`/api/sessions?order=cost&limit=50`), fallback: () => [] },
   { key: "skills",        trigger: "any",   url: ({ rangeSince, rangeUntil }) => withProvider(`/api/skills${rangeQuery(rangeSince, rangeUntil)}`) },
-  { key: "byModel",       trigger: "models", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/by-model${rangeQuery(rangeSince, rangeUntil)}`) },
+  { key: "byModel", first: true,       trigger: "models", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/by-model${rangeQuery(rangeSince, rangeUntil)}`) },
   { key: "modelEfficiency", minAgeMs: SLOW_MS, trigger: "models", url: () => "/api/model_efficiency?days=30", fallback: () => [] },
   { key: "toolCosts",     minAgeMs: SLOW_MS, trigger: "any",   url: () => "/api/tool-costs?days=30", fallback: () => ({ tools: [], mcp_servers: [], total_cost_usd: 0, days: 30 }) },
   { key: "cacheStats",    minAgeMs: SLOW_MS, trigger: "days",  url: () => "/api/cache-stats?days=30", fallback: () => ({ days: [], avg_7d: 0, avg_30d: 0 }) },
-  { key: "burnRate",      trigger: "days",  url: () => "/api/burn-rate?window_days=7", fallback: () => null },
+  { key: "burnRate", first: true,      trigger: "days",  url: () => "/api/burn-rate?window_days=7", fallback: () => null },
   { key: "anomalies",     minAgeMs: SLOW_MS, trigger: "sessions", url: () => "/api/anomalies?days=30&k=3", fallback: () => [] },
   { key: "prompts",       trigger: "sessions", url: ({ rangeSince, rangeUntil, promptQuery }) => {
       const parts = [];
@@ -146,33 +148,49 @@ const REG = [
       parts.push("limit=50", "sort=tokens");
       return withProvider(`/api/prompts?${parts.join("&")}`);
     } },
-  { key: "hourlyRaw",     trigger: "days",  windowSince: () => isoDaysAgo(1), url: () => withProvider("/api/hourly?hours=24"), fallback: () => [] },
+  { key: "hourlyRaw", first: true,     trigger: "days",  windowSince: () => isoDaysAgo(1), url: () => withProvider("/api/hourly?hours=24"), fallback: () => [] },
   { key: "activityRaw",   trigger: "any",   url: () => withProvider("/api/activity?days=7"), fallback: () => [] },
   { key: "recentPromptsRaw", trigger: "sessions", url: () => withProvider("/api/prompts?sort=recent&limit=5"), fallback: () => [] },
   { key: "prevWeekOv",    minAgeMs: SLOW_MS, trigger: "days",  windowSince: () => isoDaysAgo(14), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(14))}&until=${encodeURIComponent(isoDaysAgo(7))}`), fallback: () => ({}) },
   { key: "prevMonthOv",   minAgeMs: SLOW_MS, trigger: "days",  windowSince: () => isoDaysAgo(60), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(60))}&until=${encodeURIComponent(isoDaysAgo(30))}`), fallback: () => ({}) },
   { key: "skillsToday",   trigger: "days",  windowSince: () => isoDaysAgo(0), url: () => withProvider(`/api/skills?since=${encodeURIComponent(isoDaysAgo(0))}`), fallback: () => [] },
   { key: "tips",          minAgeMs: SLOW_MS, trigger: "any",   url: () => "/api/tips", fallback: () => [] },
-  { key: "planResp",      trigger: "static", url: () => "/api/plan",   fallback: () => ({ plan: "max" }) },
-  { key: "limitsResp",    trigger: "static", url: () => "/api/limits", fallback: () => null },
-  { key: "budgetResp",    trigger: "static", url: () => "/api/budget", fallback: () => null },
+  { key: "planResp", first: true,      trigger: "static", url: () => "/api/plan",   fallback: () => ({ plan: "max" }) },
+  { key: "limitsResp", first: true,    trigger: "static", url: () => "/api/limits", fallback: () => null },
+  { key: "budgetResp", first: true,    trigger: "static", url: () => "/api/budget", fallback: () => null },
   { key: "budgetAlerts",  trigger: "any",    url: () => "/api/budget-alerts", fallback: () => null },
   { key: "phaseResp",     trigger: "any",   url: ({ rangeSince, rangeUntil }) => withProvider(`/api/phase-split${rangeQuery(rangeSince, rangeUntil)}`), fallback: () => null },
   { key: "tagsResp",      trigger: "static", url: () => "/api/tags", fallback: () => [] },
-  { key: "prefsResp",     trigger: "static", url: () => "/api/preferences", fallback: () => null },
+  { key: "prefsResp", first: true,     trigger: "static", url: () => "/api/preferences", fallback: () => null },
 ];
 
 const _cache = {};   // last-known raw value per key, mutated by _fetchKeys
 const _fetchedAt = {};   // epoch ms of each key's last successful fetch
 
+// Bumped by every loadAll. Responses belonging to an older load are dropped,
+// so a slow answer for the previous range can't overwrite the current one.
+let _generation = 0;
+let _loading = false;      // bootstrap still fetching the slower reports
+let _bootstrap = null;     // its promise while in flight
+
 async function _fetchKeys(keys, ctx) {
+  const generation = _generation;
+  // Entries can resolve to the same URL (the 30-day overview and the default
+  // range): one request serves them all.
+  const byUrl = new Map();
+  const get = (url) => {
+    if (!byUrl.has(url)) byUrl.set(url, j(url));
+    return byUrl.get(url);
+  };
   const tasks = keys.map(async (k) => {
     const entry = REG.find((e) => e.key === k);
     try {
-      const v = await j(entry.url(ctx));
+      const v = await get(entry.url(ctx));
+      if (generation !== _generation) return;
       _cache[k] = v;
       _fetchedAt[k] = Date.now();
     } catch (err) {
+      if (generation !== _generation) return;
       if (entry.fallback) _cache[k] = entry.fallback();
       else throw err;
     }
@@ -239,6 +257,7 @@ function _rebuildMockData(range) {
     toolCosts:     c.toolCosts || { tools: [], mcp_servers: [], total_cost_usd: 0, days: 30 },
     anomalies:     Array.isArray(c.anomalies) ? c.anomalies : [],
     scanError:     c.scanError || null,
+    loading:       _loading,
   };
   // Notify subscribers that MOCK_DATA was mutated. React components read
   // through a Proxy so they need an external nudge to re-render after
@@ -250,9 +269,42 @@ async function loadAll(range) {
   if (range !== undefined && (RANGE_DAYS[range] !== undefined || range === "custom")) {
     currentRange = range;
   }
+  const generation = ++_generation;
   const r = currentRange;
   await _fetchKeys(REG.map((e) => e.key), _ctx(r));
+  if (generation !== _generation) return;
+  _loading = false;
   _rebuildMockData(r);
+}
+
+// First load of the page: `onFirstScreen` fires once the cheap entries the
+// first screen needs have landed, then the long-window reports follow. They
+// can take seconds when the database isn't in the OS cache, and waiting for
+// all of them kept the window blank.
+async function _bootstrapLoad(onFirstScreen) {
+  const generation = ++_generation;
+  const ctx = _ctx(currentRange);
+  const keys = (first) => REG.filter((e) => !!e.first === first).map((e) => e.key);
+  await _fetchKeys(keys(true), ctx);
+  if (generation !== _generation) return;
+  _loading = true;
+  _rebuildMockData(ctx.range);
+  onFirstScreen();
+  try {
+    await _fetchKeys(keys(false), ctx);
+  } finally {
+    if (generation === _generation) {
+      _loading = false;
+      _rebuildMockData(ctx.range);
+    }
+  }
+}
+
+// Range/provider reload for the app shell. Its mount effect asks for the very
+// range the bootstrap is fetching; join that load instead of repeating it.
+function reloadRange(range) {
+  if (_bootstrap && range === currentRange && currentProvider === "all") return _bootstrap;
+  return loadAll(range);
 }
 
 async function setCustomRange(since, until) {
@@ -573,12 +625,22 @@ const EMPTY_DATA = () => ({
   prefs: null,
 });
 
-window.DATA_READY = loadAll().catch((err) => {
-  console.error("data load failed", err);
-  window.MOCK_DATA = window.MOCK_DATA || EMPTY_DATA();
+// The Live pop-out and the setup help never read MOCK_DATA. Live is even
+// pre-created hidden at startup, so loading there doubled every launch query.
+const _windowName = new URLSearchParams(window.location.search).get("w") || "";
+const _needsData = _windowName !== "live-window" && _windowName !== "setup-help";
+
+window.DATA_READY = !_needsData ? Promise.resolve() : new Promise((resolve) => {
+  _bootstrap = _bootstrapLoad(resolve)
+    .catch((err) => {
+      console.error("data load failed", err);
+      window.MOCK_DATA = window.MOCK_DATA || EMPTY_DATA();
+    })
+    .finally(() => { _bootstrap = null; resolve(); });
 });
 
 window.RELOAD_DATA   = loadAll;     // back-compat alias
+window.RELOAD_RANGE  = reloadRange;
 window.RELOAD_DELTA  = loadDelta;
 window.RELOAD_STATIC = loadStatic;
 window.SET_CUSTOM_RANGE = setCustomRange;
@@ -608,7 +670,7 @@ const _scheduleMidnightRefresh = () => {
     loadAll().catch(() => {}).finally(_scheduleMidnightRefresh);
   }, delay);
 };
-_scheduleMidnightRefresh();
+if (_needsData) _scheduleMidnightRefresh();
 
 // /api/stream consumer.
 //
@@ -801,8 +863,4 @@ function _activatePollingFallback(reason) {
 
 // Kick off the stream connection after the initial data load resolves
 // — we don't want the first frame to land before the page renders.
-// The Live pop-out never reads MOCK_DATA, and it is pre-created hidden at
-// startup, so subscribing there re-ran every dashboard query on each scan
-// for nothing (~40% of all /api traffic).
-const _isLiveWindow = new URLSearchParams(window.location.search).get("w") === "live-window";
-if (!_isLiveWindow) window.DATA_READY.finally(() => _connectStream());
+if (_needsData) window.DATA_READY.finally(() => _connectStream());

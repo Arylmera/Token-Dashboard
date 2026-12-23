@@ -41,7 +41,7 @@ those substrings, cost is reported as null.
 ## First scan can be slow
 
 The first scan on a heavy user's machine reads tens of MB across
-hundreds of JSONLs. Subsequent scans are incremental (mtime +
+hundreds of JSONLs. Subsequent scans are incremental (size +
 byte-offset tracking in the `files` table), so they're fast.
 
 ## Running two dashboards against the same DB

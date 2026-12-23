@@ -42,7 +42,7 @@ pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anom
                 SUM(input_tokens), SUM(output_tokens), \
                 SUM(cache_read_tokens), SUM(cache_create_5m_tokens), \
                 SUM(cache_create_1h_tokens) \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND timestamp >= ?1 \
          GROUP BY session_id, model",
     )?;
@@ -128,8 +128,7 @@ pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anom
 
 /// Path-based wrapper used by the HTTP handler.
 pub fn detect_db<P: AsRef<Path>>(db: P, days: u32, k: f64) -> rusqlite::Result<Vec<Anomaly>> {
-    let conn = Connection::open(db.as_ref())?;
-    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    let conn = crate::queries::open_ro(db)?;
     detect(&conn, days, k)
 }
 

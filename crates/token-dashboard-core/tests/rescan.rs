@@ -179,8 +179,9 @@ fn rescan_with_same_content_does_not_duplicate_tool_calls() {
         "first scan inserts one tool_call"
     );
 
-    // Force mtime forward without changing content — full rescan from offset 0.
-    bump_mtime_forward(&jsonl_path(&fx), 10);
+    // Forget the offset: the next scan replays the file from byte 0.
+    let c = Connection::open(&fx.db).unwrap();
+    assert_eq!(c.execute("DELETE FROM files", []).unwrap(), 1);
 
     scan_dir(&fx.proj_root, &fx.db).unwrap();
     assert_eq!(

@@ -65,7 +65,7 @@ pub fn detect(conn: &Connection, min_run: u32, days: u32) -> rusqlite::Result<Ve
     let cutoff = cutoff_iso(days);
     let mut stmt = conn.prepare(
         "SELECT session_id, tool_name, COALESCE(target, ''), is_error, timestamp \
-         FROM tool_calls \
+         FROM tool_calls INDEXED BY idx_tools_usage \
          WHERE timestamp >= ?1 \
          ORDER BY session_id, timestamp, id",
     )?;
@@ -123,8 +123,7 @@ pub fn detect_path<P: AsRef<Path>>(
     min_run: u32,
     days: u32,
 ) -> rusqlite::Result<Vec<StuckRun>> {
-    let conn = Connection::open(db.as_ref())?;
-    conn.busy_timeout(std::time::Duration::from_secs(30))?;
+    let conn = crate::queries::open_ro(db)?;
     detect(&conn, min_run, days)
 }
 
