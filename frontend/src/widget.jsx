@@ -66,6 +66,9 @@ const usePrefs = () => {
     const read = () => { const p = window.MOCK_DATA?.prefs; if (p) setPrefs(p); };
     read();
     window.addEventListener("td:data", read);
+    // The first load asked for the preferences before the stream was up: a
+    // change made in between reached nobody, so ask once more.
+    window.RELOAD_STATIC?.().catch(() => {});
     return () => window.removeEventListener("td:data", read);
   }, []);
   return prefs;
@@ -130,8 +133,8 @@ const useAutoResize = (rootRef, win, depKey) => {
 
 // Mirror the main window's theme. The backend preferences DB is the
 // source of truth (Tauri's webview origin changes per launch, so
-// localStorage isn't reliable across runs). usePrefs already fetches and
-// SSE-refreshes /api/preferences; we just re-apply whenever prefs.theme
+// localStorage isn't reliable across runs). usePrefs follows the shared
+// data, which the stream keeps fresh; we just re-apply whenever prefs.theme
 // changes. localStorage is a fallback for the first paint before prefs
 // arrive.
 // Mirror the main window's translucency. Toggles `.is-glass` on the
