@@ -36,7 +36,7 @@ stays resident and rebuilds `dist/app.js` on save.
 
 ### Build prerequisites
 
-- **Rust 1.78+** — `winget install Rustlang.Rustup` (Windows) or
+- **Rust 1.82+** — `winget install Rustlang.Rustup` (Windows) or
   `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
 - **Node.js 18+** — for the esbuild frontend bundle.
 - **WebView2** — ships with Windows 10+.
@@ -184,7 +184,7 @@ opening the release PR.
 ## Further reading
 
 - [docs/DESIGN.md](DESIGN.md) — UI and data-model design notes.
-- [docs/API_CONTRACT.md](API_CONTRACT.md) — `/api/*` surface reference.
+- [docs/API_CONTRACT.md](API_CONTRACT.md) — how clients use `/api/*`: errors, SSE events; the routes are in `crates/token-dashboard-cli/openapi.json`.
 - [docs/ROADMAP.md](ROADMAP.md) — what's planned next.
 - [docs/PRODUCT.md](PRODUCT.md) — product scope and positioning.
 - [docs/KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) — current rough edges.

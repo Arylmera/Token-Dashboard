@@ -112,11 +112,19 @@ sudo dpkg -i token-dashboard.deb
 
 ## Privacy
 
-Fully offline. The one optional network call is the **Sync limits**
-button in Settings: it hits the Anthropic Messages API with a key *you*
-save to read rate-limit headers, and stays disabled until you save a
-key. Everything else — scanning, parsing, pricing, the SSE feed, the
-tips engine — runs against local files only.
+Your transcripts, prompts and costs stay on your machine: scanning,
+parsing, pricing, the SSE feed and the tips engine run against local
+files only. The app makes these network calls:
+
+- **Rate limits.** With the default limits source (`oauth`), it uses your
+  local Claude Code login to make a tiny Anthropic Messages API call and
+  read the rate-limit headers. This runs at startup, after scans that
+  found new messages, and from the **Sync limits** button. An expired
+  login is refreshed first. The limits switch in Settings hides the
+  panel but does not stop these calls; setting the `limits_source`
+  preference to `jsonl` does (`POST /api/preferences`).
+- **Updates.** The desktop app asks GitHub for new releases.
+- **Other machines.** Only if you add remote sources in Settings.
 
 ## Developer documentation
 

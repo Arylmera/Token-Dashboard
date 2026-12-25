@@ -24,7 +24,7 @@ It reads the JSONL transcripts Claude Code writes to `~/.claude/projects/` and t
 
 Stack: Rust + Tauri 2 shell, axum + SQLite for the data layer, React 18 frontend bundled with esbuild. Single ~5–10 MB installer per OS. No Python, no Node runtime, no Chromium.
 
-100% local. No telemetry, no login, no account. The only optional network call is a button that reads your own Anthropic rate-limit headers using a key you paste in Settings.
+100% local. No telemetry, no login, no account. Your data never leaves the machine; the only network calls read your own Anthropic rate-limit headers with your Claude Code login, and look for app updates.
 
 Repo + Windows / macOS / Linux installers: https://github.com/Arylmera/Token-Dashboard
 
