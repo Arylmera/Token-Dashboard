@@ -125,7 +125,6 @@ mod tests {
     use super::*;
     use rusqlite::params;
     use std::net::SocketAddr;
-    use std::sync::Arc;
     use tempfile::TempDir;
     use token_dashboard_core::init_db;
 
@@ -218,7 +217,6 @@ mod tests {
         assert!(stamped.last_error.is_some(), "error must be stamped");
 
         std::env::remove_var("TOKEN_DASHBOARD_SYNC_TOKEN");
-        let _ = Arc::new(()); // suppress unused warning if added later
     }
 
     /// `pull_all_enabled` aggregates every enabled source. A disabled
