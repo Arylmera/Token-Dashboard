@@ -23,7 +23,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
 
 use token_dashboard_cli::{
     app as build_router, spawn_remote_sync_loop, spawn_scan_loop, spawn_share_if_enabled,
@@ -33,12 +33,12 @@ use token_dashboard_cli::{
 use token_dashboard_core::{default_db_path, Pricing};
 
 use crate::alerts::spawn_budget_alert_listener;
-use crate::glass::{apply_glass, GlassState};
+use crate::glass::GlassState;
 use crate::startup::{frontend_static_dir, pick_free_port, projects_dir_default, wait_for_ready};
 use crate::tray::{build_tray, spawn_tray_updater};
 use crate::update::{is_dev_build, spawn_app_update_check};
 use crate::widget::{spawn_widget_reconciler, DbPath};
-use crate::windows::{spawn_live_window, BaseUrl};
+use crate::windows::{build_main_window, reveal, spawn_live_window, BaseUrl};
 
 /// Backstop only: `cli::watch` drives freshness off transcript writes.
 /// A pass over a large history costs tens of seconds, so a short tick
@@ -151,9 +151,7 @@ async fn main() {
         // two widgets and a stray error window" failure mode.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.unminimize();
-                let _ = w.set_focus();
+                reveal(&w);
             }
         }))
         .plugin(tauri_plugin_notification::init())
@@ -196,33 +194,7 @@ async fn main() {
             let load_url = load_url.clone();
             let base_url = base_url.clone();
             move |app: &mut tauri::App| {
-                let parsed = WebviewUrl::External(load_url.parse().expect("url"));
-                let bg = if glass_enabled {
-                    tauri::utils::config::Color(0, 0, 0, 0)
-                } else {
-                    tauri::utils::config::Color(0x0a, 0x0a, 0x0a, 0xff)
-                };
-                let main_builder = WebviewWindowBuilder::new(app, "main", parsed)
-                    .title("Token Dashboard")
-                    .inner_size(1280.0, 800.0)
-                    .min_inner_size(380.0, 200.0)
-                    .background_color(bg)
-                    .decorations(false)
-                    // Windows: undecorated + shadow makes tao keep the DWM frame
-                    // insets, so the OS itself owns the resize border (native
-                    // 8px grab zone + corners + drop shadow) instead of the
-                    // 4px-wide fallback Tauri hit-tests inside the webview.
-                    .shadow(true)
-                    .visible(true);
-                // See widget builder note: transparent must be set at
-                // creation time on Windows for acrylic to take effect.
-                #[cfg(target_os = "windows")]
-                let main_builder = main_builder.transparent(true);
-                let win = main_builder.build()?;
-                if glass_enabled {
-                    apply_glass(&win, true);
-                }
-                let _ = win.set_focus();
+                build_main_window(app.handle(), load_url.parse().expect("url"), glass_enabled)?;
                 // Pre-create the Live pop-out window (hidden) now, while we're
                 // still in setup() — WebView2 only navigates windows built before
                 // the event loop starts, so a window spawned later from a command

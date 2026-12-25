@@ -17,7 +17,6 @@ pub(crate) fn is_dev_build() -> bool {
 /// startup check (only speak when there is something to do).
 pub(crate) fn spawn_app_update_check(app: AppHandle, report_no_update: bool) {
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-    use tauri_plugin_notification::NotificationExt;
     use tauri_plugin_updater::UpdaterExt;
     tauri::async_runtime::spawn(async move {
         let update = match app.updater() {
@@ -35,15 +34,7 @@ pub(crate) fn spawn_app_update_check(app: AppHandle, report_no_update: bool) {
                     app.package_info().version
                 );
                 if report_no_update {
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title("Token Dashboard")
-                        .body(format!(
-                            "You're up to date (v{}).",
-                            app.package_info().version
-                        ))
-                        .show();
+                    notify(&app, "Token Dashboard", up_to_date(&app));
                 }
             }
             Ok(Some(update)) => {
@@ -73,39 +64,30 @@ pub(crate) fn spawn_app_update_check(app: AppHandle, report_no_update: bool) {
                     Ok(()) => app.restart(),
                     Err(e) => {
                         eprintln!("update install failed: {e}");
-                        let _ = app
-                            .notification()
-                            .builder()
-                            .title("Token Dashboard update failed")
-                            .body(e.to_string())
-                            .show();
+                        notify(&app, "Token Dashboard update failed", e.to_string());
                     }
                 }
             }
             Ok(None) => {
                 if report_no_update {
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title("Token Dashboard")
-                        .body(format!(
-                            "You're up to date (v{}).",
-                            app.package_info().version
-                        ))
-                        .show();
+                    notify(&app, "Token Dashboard", up_to_date(&app));
                 }
             }
             Err(e) => {
                 eprintln!("update check failed: {e}");
                 if report_no_update {
-                    let _ = app
-                        .notification()
-                        .builder()
-                        .title("Token Dashboard")
-                        .body(format!("Update check failed: {e}"))
-                        .show();
+                    notify(&app, "Token Dashboard", format!("Update check failed: {e}"));
                 }
             }
         }
     });
+}
+
+fn notify(app: &AppHandle, title: &str, body: String) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+fn up_to_date(app: &AppHandle) -> String {
+    format!("You're up to date (v{}).", app.package_info().version)
 }

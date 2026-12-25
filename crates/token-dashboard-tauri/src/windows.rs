@@ -2,7 +2,14 @@
 
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use crate::glass::{apply_glass, GlassState};
+use crate::glass::{apply_glass, is_glass_on, window_background};
+
+/// Bring an existing window back to the front.
+pub(crate) fn reveal(win: &tauri::WebviewWindow) {
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+}
 
 /// Show the main window, recreating it if it was destroyed.
 /// Closing the main window quits the app, so while the process is alive
@@ -15,44 +22,48 @@ pub(crate) fn show_or_spawn_main(app: &AppHandle, base_url: &str) {
         // behind/under the widget at its last position.
         let _ = w.set_size(tauri::LogicalSize::new(1280.0, 800.0));
         let _ = w.center();
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+        reveal(&w);
         return;
     }
-    let glass_on = app
-        .try_state::<GlassState>()
-        .and_then(|s| s.0.lock().ok().map(|g| *g))
-        .unwrap_or(false);
+    let glass_on = is_glass_on(app);
     let load_url = format!("{base_url}/");
     let Ok(parsed) = load_url.parse() else {
         eprintln!("show_or_spawn_main: bad url {load_url}");
         return;
     };
-    let bg = if glass_on {
-        tauri::utils::config::Color(0, 0, 0, 0)
-    } else {
-        tauri::utils::config::Color(0x0a, 0x0a, 0x0a, 0xff)
-    };
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
+    if let Err(e) = build_main_window(app, parsed, glass_on) {
+        eprintln!("show_or_spawn_main: build failed: {e}");
+    }
+}
+
+/// Build the main dashboard window and give it focus.
+pub(crate) fn build_main_window(
+    app: &AppHandle,
+    url: tauri::Url,
+    glass_on: bool,
+) -> tauri::Result<()> {
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
         .title("Token Dashboard")
         .inner_size(1280.0, 800.0)
         .min_inner_size(380.0, 200.0)
-        .background_color(bg)
+        .background_color(window_background(glass_on))
         .decorations(false)
+        // Windows: undecorated + shadow makes tao keep the DWM frame
+        // insets, so the OS itself owns the resize border (native
+        // 8px grab zone + corners + drop shadow) instead of the
+        // 4px-wide fallback Tauri hit-tests inside the webview.
         .shadow(true)
         .visible(true);
+    // See widget builder note: transparent must be set at
+    // creation time on Windows for acrylic to take effect.
     #[cfg(target_os = "windows")]
     let builder = builder.transparent(true);
-    match builder.build() {
-        Ok(win) => {
-            if glass_on {
-                apply_glass(&win, true);
-            }
-            let _ = win.set_focus();
-        }
-        Err(e) => eprintln!("show_or_spawn_main: build failed: {e}"),
+    let win = builder.build()?;
+    if glass_on {
+        apply_glass(&win, true);
     }
+    let _ = win.set_focus();
+    Ok(())
 }
 
 /// Standalone help window for the remote-machine sync setup walkthrough.
@@ -60,16 +71,14 @@ pub(crate) fn show_or_spawn_main(app: &AppHandle, base_url: &str) {
 /// reads the fragment and mounts SetupHelp instead of the full shell.
 fn spawn_setup_help(app: &AppHandle, base_url: &str) -> tauri::Result<()> {
     if let Some(existing) = app.get_webview_window("setup-help") {
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
+        reveal(&existing);
         return Ok(());
     }
     let url = format!("{base_url}/?w=setup-help");
     let parsed: tauri::Url = url.parse().expect("setup-help url parse");
     // Always opaque — the help text doesn't need acrylic and a transparent
     // surface let the dashboard underneath bleed through.
-    let opaque_bg = tauri::utils::config::Color(0x0a, 0x0a, 0x0a, 0xff);
+    let opaque_bg = window_background(false);
     let builder = WebviewWindowBuilder::new(app, "setup-help", WebviewUrl::External(parsed))
         .title("Remote machine setup")
         .inner_size(760.0, 720.0)
@@ -84,9 +93,7 @@ fn spawn_setup_help(app: &AppHandle, base_url: &str) -> tauri::Result<()> {
         eprintln!("spawn_setup_help: build failed: {e}");
         e
     })?;
-    let _ = win.show();
-    let _ = win.unminimize();
-    let _ = win.set_focus();
+    reveal(&win);
     Ok(())
 }
 
@@ -125,9 +132,7 @@ pub(crate) fn show_main_route(app: AppHandle, route: String) -> Result<(), Strin
         return Err(format!("route not allowed: {route}"));
     }
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+        reveal(&w);
         // Safe to interpolate: `route` matched against ALLOWED.
         let js = format!("window.location.hash = '/{route}';");
         let _ = w.eval(&js);
@@ -153,15 +158,8 @@ pub(crate) fn spawn_live_window(app: &AppHandle, base_url: &str) -> tauri::Resul
     }
     let url = format!("{base_url}/?w=live-window");
     let parsed: tauri::Url = url.parse().expect("live url parse");
-    let glass_on = app
-        .try_state::<GlassState>()
-        .and_then(|s| s.0.lock().ok().map(|g| *g))
-        .unwrap_or(false);
-    let bg = if glass_on {
-        tauri::utils::config::Color(0, 0, 0, 0)
-    } else {
-        tauri::utils::config::Color(0x0a, 0x0a, 0x0a, 0xff)
-    };
+    let glass_on = is_glass_on(app);
+    let bg = window_background(glass_on);
     let builder = WebviewWindowBuilder::new(app, "live", WebviewUrl::External(parsed))
         .title("Live — Token Dashboard")
         .inner_size(1100.0, 760.0)
@@ -199,9 +197,7 @@ pub(crate) fn open_live_window(
     // building+navigating one here leaves it stuck at about:blank.
     spawn_live_window(&app, &base_url.0).map_err(|e| e.to_string())?;
     if let Some(win) = app.get_webview_window("live") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
+        reveal(&win);
         if let Some(main) = app.get_webview_window("main") {
             let _ = main.emit("live-window-opened", ());
         }

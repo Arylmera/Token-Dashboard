@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use crate::glass::{apply_glass, GlassState};
-use crate::windows::BaseUrl;
+use crate::glass::{apply_glass, is_glass_on, window_background};
+use crate::windows::{reveal, BaseUrl};
 
 // Serializes widget-window creation. `get_webview_window("widget")`
 // only flips to Some after `build()` finishes on the main thread, so
@@ -67,9 +67,7 @@ fn persist_widget_open(app: &AppHandle, open: bool) {
 /// mounts the Widget component instead of the full dashboard.
 pub(crate) fn spawn_widget(app: &AppHandle, base_url: &str) -> tauri::Result<()> {
     if let Some(existing) = app.get_webview_window("widget") {
-        let _ = existing.show();
-        let _ = existing.unminimize();
-        let _ = existing.set_focus();
+        reveal(&existing);
         persist_widget_open(app, true);
         return Ok(());
     }
@@ -93,17 +91,10 @@ fn spawn_widget_inner(app: &AppHandle, base_url: &str) -> tauri::Result<()> {
     // see spawn_live_window for the WebView2 fragment-navigation gotcha.
     let url = format!("{base_url}/?w=widget");
     let parsed: tauri::Url = url.parse().expect("widget url parse");
-    let glass_on = app
-        .try_state::<GlassState>()
-        .and_then(|s| s.0.lock().ok().map(|g| *g))
-        .unwrap_or(false);
+    let glass_on = is_glass_on(app);
     // Bg color must match the glass state at build time — set_background_color
     // doesn't always repaint a hidden initial frame on Windows.
-    let bg = if glass_on {
-        tauri::utils::config::Color(0, 0, 0, 0)
-    } else {
-        tauri::utils::config::Color(0x0a, 0x0a, 0x0a, 0xff)
-    };
+    let bg = window_background(glass_on);
     let builder = WebviewWindowBuilder::new(app, "widget", WebviewUrl::External(parsed))
         .title("Token Dashboard")
         .inner_size(280.0, 180.0)

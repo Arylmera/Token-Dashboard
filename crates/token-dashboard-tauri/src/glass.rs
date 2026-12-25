@@ -44,13 +44,26 @@ pub(crate) fn apply_glass(win: &tauri::WebviewWindow, on: bool) {
     }
 }
 
-#[tauri::command]
-pub(crate) fn set_glass(app: AppHandle, on: bool) -> Result<(), String> {
-    let bg = if on {
+/// Whether glass mode is on right now.
+pub(crate) fn is_glass_on(app: &AppHandle) -> bool {
+    app.try_state::<GlassState>()
+        .and_then(|s| s.0.lock().ok().map(|g| *g))
+        .unwrap_or(false)
+}
+
+/// Colour painted behind the webview: clear when the native effect must show
+/// through, else the dark theme background.
+pub(crate) fn window_background(glass_on: bool) -> tauri::utils::config::Color {
+    if glass_on {
         tauri::utils::config::Color(0, 0, 0, 0)
     } else {
         tauri::utils::config::Color(0x0a, 0x0a, 0x0a, 0xff)
-    };
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_glass(app: AppHandle, on: bool) -> Result<(), String> {
+    let bg = window_background(on);
     for label in ["main", "widget", "live"] {
         if let Some(win) = app.get_webview_window(label) {
             let _ = win.set_background_color(Some(bg));
