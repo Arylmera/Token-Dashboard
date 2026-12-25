@@ -1192,6 +1192,54 @@ async fn session_cost_and_model_cover_every_model_used() {
     }
 }
 
+/// `cost_estimated` marks a session as soon as one of its models has no
+/// published price of its own.
+#[tokio::test]
+async fn session_cost_is_flagged_when_one_model_is_unlisted() {
+    for (second, estimated) in [("claude-opus-9-9", true), ("claude-haiku-4-5", false)] {
+        let fx = setup_with_jsonl(&[
+            user("u1", "2026-04-10T00:00:00Z", "go"),
+            assistant("a1", "2026-04-10T00:00:01Z", second, 100),
+            assistant("a2", "2026-04-10T00:00:02Z", "claude-opus-4-7", 100),
+        ]);
+        let (_, body) = get_json(&fx.state, "/api/sessions").await;
+        assert_eq!(body[0]["cost_estimated"], estimated, "{second}: {body}");
+    }
+}
+
+/// One stream event per stored key, in a fixed order. The two reset times are
+/// stored and echoed without an event.
+#[tokio::test]
+async fn preferences_publish_one_event_per_key() {
+    let fx = setup_with_jsonl(&[]);
+    let mut events = fx.state.events.subscribe();
+    let (status, body) = post_json(
+        &fx.state,
+        "/api/preferences",
+        &json!({
+            "limits_5h_cap_override": null,
+            "theme": "dim",
+            "limits_weekly_reset_at": null,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for key in ["theme", "limits_5h_cap_override", "limits_weekly_reset_at"] {
+        assert!(body.get(key).is_some(), "response lost `{key}`: {body}");
+    }
+    let mut seen = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        assert_eq!(e["type"], "preferences");
+        seen.push(e.clone());
+    }
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].to_string().contains("theme"), "{seen:?}");
+    assert!(
+        seen[1].to_string().contains("limits_5h_cap_override"),
+        "{seen:?}"
+    );
+}
+
 /// Report routes no other test calls: each answers 200 with the fields its
 /// view reads.
 #[tokio::test]
