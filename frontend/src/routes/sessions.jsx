@@ -4,6 +4,7 @@ import { fmtCost, fmtTokens } from "../format.js";
 import { HBar, KPI, Label, ModelBadge } from "../components/atoms.jsx";
 import { SortHeader, useSortable } from "../components/sortable.jsx";
 import { displayProject } from "../project-name.js";
+import { rowAction } from "../row-action.js";
 
 const BANDS = [
   { from: 0,  to: 6,  label: "00:00–06:00" },
@@ -295,7 +296,7 @@ const SessionsList = ({ sessions, filtered, query, setQuery, selectedId, setSele
         </thead>
         <tbody>
           {sorted.map((s) => (
-            <tr key={s.id} className={`clickable ${selectedId === s.id ? "is-active" : ""}`} onClick={() => setSelectedId(s.id)}>
+            <tr key={s.id} className={`clickable ${selectedId === s.id ? "is-active" : ""}`} {...rowAction(() => setSelectedId(s.id))}>
               <td className="mono" style={{ color: "var(--bone)" }}>{s.id}</td>
               <td className="muted" title={s.project}>{displayProject(s.project)}</td>
               <td className="muted">{s.started}</td>

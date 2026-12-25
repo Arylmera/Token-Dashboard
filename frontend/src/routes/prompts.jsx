@@ -4,6 +4,7 @@ import { fmtCost, fmtTokens } from "../format.js";
 import { Label, ModelBadge } from "../components/atoms.jsx";
 import { SortHeader, useSortable } from "../components/sortable.jsx";
 import { displayProject } from "../project-name.js";
+import { rowAction } from "../row-action.js";
 
 // /api/verbosity returns prompts where input chars vastly exceed output tokens
 // — the long-prompt-tiny-reply pattern. Mixed units (chars vs tokens) is the
@@ -162,7 +163,7 @@ export const Prompts = () => {
           <tbody>
             {sorted.map((p) => (
               <React.Fragment key={p.id}>
-                <tr className="clickable" onClick={() => setOpenId(openId === p.id ? null : p.id)}>
+                <tr className="clickable" {...rowAction(() => setOpenId(openId === p.id ? null : p.id))}>
                   <td style={{ maxWidth: 380, color: "var(--bone)" }}>
                     <span style={{ marginRight: 6, color: "var(--gull)" }}>{openId === p.id ? "▾" : "▸"}</span>
                     {p.preview}

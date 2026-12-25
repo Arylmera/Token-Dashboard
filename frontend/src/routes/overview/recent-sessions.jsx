@@ -4,6 +4,7 @@ import { fmtCost, fmtTokens } from "../../format.js";
 import { ModelBadge } from "../../components/atoms.jsx";
 import { SortHeader, useSortable } from "../../components/sortable.jsx";
 import { displayProject } from "../../project-name.js";
+import { rowAction } from "../../row-action.js";
 
 export const RecentSessions = ({ tc }) => {
   const sessions = D.sessions || [];
@@ -33,7 +34,7 @@ export const RecentSessions = ({ tc }) => {
       </thead>
       <tbody>
         {sorted.map((s) => (
-          <tr key={s.id} className="clickable" onClick={() => { window.location.hash = `/sessions/${encodeURIComponent(s.id)}`; }}>
+          <tr key={s.id} className="clickable" {...rowAction(() => { window.location.hash = `/sessions/${encodeURIComponent(s.id)}`; })}>
             <td className="mono">{s.id}</td>
             <td className="mono" title={s.project}>{displayProject(s.project)}</td>
             <td>{s.started}</td>
