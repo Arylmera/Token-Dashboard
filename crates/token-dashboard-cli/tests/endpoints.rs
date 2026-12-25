@@ -1159,3 +1159,84 @@ async fn day_endpoint_rejects_bad_date() {
     let (status, _body) = get_json(&fx.state, "/api/day?date=2026/05/25").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+/// A session that switched models costs the sum over its models and is
+/// labelled with the one that billed the most tokens — in the list and in
+/// the export alike.
+#[tokio::test]
+async fn session_cost_and_model_cover_every_model_used() {
+    let fx = setup_with_jsonl(&[
+        user("u1", "2026-04-10T00:00:00Z", "go"),
+        assistant("a1", "2026-04-10T00:00:01Z", "claude-opus-4-7", 100),
+        assistant("a2", "2026-04-10T00:00:02Z", "claude-haiku-4-5", 4_000),
+        assistant("a3", "2026-04-10T00:00:03Z", "claude-haiku-4-5", 4_000),
+        assistant("a4", "2026-04-10T00:00:04Z", "claude-sonnet-4-6", 7_000),
+    ]);
+    let (_, models) = get_json(&fx.state, "/api/by-model").await;
+    let expected: f64 = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["cost_usd"].as_f64().unwrap())
+        .sum();
+    assert!(expected > 0.0);
+
+    for path in ["/api/sessions", "/api/export.json"] {
+        let (status, body) = get_json(&fx.state, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let row = &body.as_array().unwrap()[0];
+        assert_eq!(row["model"], "claude-haiku-4-5", "{path}");
+        let cost = row["cost_usd"].as_f64().unwrap();
+        // by-model rounds each row to four decimals.
+        assert!((cost - expected).abs() < 5e-4, "{path}: {cost} {expected}");
+    }
+}
+
+/// Report routes no other test calls: each answers 200 with the fields its
+/// view reads.
+#[tokio::test]
+async fn report_routes_keep_their_shape() {
+    let fx = setup_with_jsonl(&[
+        user("u1", "2026-04-10T00:00:00Z", "go"),
+        assistant("a1", "2026-04-10T00:00:01Z", "claude-opus-4-7", 100),
+    ]);
+    for (path, keys) in [
+        ("/api/tool-costs", &["days", "tools"][..]),
+        ("/api/cache-stats", &["days"]),
+        (
+            "/api/burn-rate",
+            &["window_days", "avg_daily_cost_usd", "mtd_cost_usd", "plan"],
+        ),
+        (
+            "/api/budget-alerts",
+            &["thresholds", "muted", "newly_crossed", "month"],
+        ),
+        (
+            "/api/budget-alerts/config",
+            &["thresholds", "muted", "state"],
+        ),
+        ("/api/openapi.json", &["openapi", "paths"]),
+    ] {
+        let (status, body) = get_json(&fx.state, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for k in keys {
+            assert!(body.get(k).is_some(), "{path} lost `{k}`: {body}");
+        }
+    }
+    for path in [
+        "/api/verbosity",
+        "/api/anomalies",
+        "/api/model_efficiency",
+        "/api/activity",
+        "/api/tips",
+        "/api/loops",
+        "/api/budget/projects",
+        "/api/budget/history",
+        "/api/remote-sources",
+        "/api/cache-stats/sessions?date=2026-04-10",
+    ] {
+        let (status, body) = get_json(&fx.state, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(body.is_array(), "{path} is no longer a list: {body}");
+    }
+}
