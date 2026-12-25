@@ -219,10 +219,9 @@
     "subsystems": {
       "live": {
         "displayName": "Live tab (vault-explorer subsystem)",
-        "rootClass": "pr-root",
-        "source": "frontend/src/live/ (JS, ported from Praetorium); stylesheet served as frontend/live.css (canonical, wired into index.html)",
+        "source": "frontend/src/live/ (JS, ported from Praetorium); frontend/live.css holds only the cockpit graph and command palette rules",
         "northStar": "The Terminal Status Readout",
-        "note": "Not a second design system. Re-declares the same tokens (ink-slate page, carbon panels, Console Blue ≤10% accent, Inter + JetBrains Mono, flat-by-default, 120ms color/background motion) and reuses the main .a-rail nav classes. Two-voice contract is stricter: mono carries the brand prompt, nav, card titles, and every number; Inter carries prose only.",
+        "note": "Not a second design system. Reuses the dashboard tokens and a-* components (ink-slate page, carbon panels, Console Blue ≤10% accent, Inter + JetBrains Mono, flat-by-default, 120ms color/background motion), including the main .a-rail nav classes. Two-voice contract is stricter: mono carries the brand prompt, nav, card titles, and every number; Inter carries prose only.",
         "views": [
           { "id": "console", "label": "Console", "purpose": "Agent run log — terminal-style readout streaming claude CLI events with a left rail of runs." },
           { "id": "cockpit", "label": "Cockpit", "purpose": "Radial constellation HUD of sessions/agents. The one place a 48px display metric appears." },

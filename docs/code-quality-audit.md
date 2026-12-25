@@ -4,7 +4,7 @@ Date: 2026-05-21
 Scope: full stack (Rust workspace, frontend, build/CI/docs).
 Status: audit only — no edits applied yet.
 
-> **Update 2026-05-21 (v4.1.2):** C1 below is **RESOLVED**. `crates/token-dashboard-cli/src/lib.rs` is now 16 lines; the prior god object was split into `routes.rs` (~2,247 lines), `oauth.rs`, `scan.rs`, `sse.rs`, `state.rs`, `util.rs`, `errors.rs`. `routes.rs` has since been split into `routes/<domain>.rs`. H-tier finding on `crates/token-dashboard-tauri/src/main.rs` is partly addressed (now ~845 lines, down from 894); other findings unverified against v4.1.2.
+> **Update 2026-05-21 (v4.1.2):** C1 below is **RESOLVED**. `crates/token-dashboard-cli/src/lib.rs` is now 16 lines; the prior god object was split into `routes.rs` (~2,247 lines), `oauth.rs`, `scan.rs`, `sse.rs`, `state.rs`, `util.rs`, `errors.rs`. `routes.rs` has since been split into `routes/<domain>.rs`. H-tier finding on `crates/token-dashboard-tauri/src/main.rs` is addressed (split into one module per concern); other findings unverified against v4.1.2.
 
 ## Headline
 
