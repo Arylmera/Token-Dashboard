@@ -131,6 +131,7 @@ html:has(.dir-a-root.is-glass), body:has(.dir-a-root.is-glass) { background: tra
   --warn: #E8A23B;
   --bad: #E5484D;
   --grid-dot: rgba(255,255,255,0.025);
+  --selection: color-mix(in srgb, var(--accent) 28%, transparent);
   /* Default mono font token. Themes (terminal/cockpit/grimdark) override this;
      defining it here means var(--font-mono) always resolves (no Inter fallback)
      for the Live views and anything else that consumes it. */
@@ -1015,9 +1016,9 @@ body.td-setup-help-body #root { height: 100%; }
 .a-tip-list { margin: 8px 0 0; padding-left: 18px; color: var(--gull); font: 12px JetBrains Mono, monospace; }
 .a-tip-list li { margin: 2px 0; }
 .a-tip-actions { display: flex; gap: 8px; margin-top: 10px; }
-.a-tip-btn { background: var(--panel-1); border: 1px solid var(--iron-border); color: var(--bone); font: 11px JetBrains Mono, monospace; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 10px; border-radius: 4px; cursor: pointer; }
+.a-tip-btn { background: var(--panel-2); border: 1px solid var(--iron-border); color: var(--bone); font: 11px JetBrains Mono, monospace; text-transform: uppercase; letter-spacing: 0.06em; padding: 4px 10px; border-radius: 4px; cursor: pointer; }
 .a-tip-btn:hover { border-color: var(--bone); }
-.a-tip-prompt { margin: 10px 0 0; padding: 10px 12px; background: var(--panel-1); border: 1px solid var(--iron-border); border-radius: 0; color: var(--bone); font: 12px/1.5 JetBrains Mono, monospace; white-space: pre-wrap; word-break: break-word; grid-column: 1 / -1; }
+.a-tip-prompt { margin: 10px 0 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--iron-border); border-radius: 0; color: var(--bone); font: 12px/1.5 JetBrains Mono, monospace; white-space: pre-wrap; word-break: break-word; grid-column: 1 / -1; }
 .a-tip {
   background: color-mix(in oklab, var(--accent) 6%, var(--panel-2));
   border: 1px solid var(--iron-border);
