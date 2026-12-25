@@ -151,3 +151,34 @@ fn tag_aggregates_empty_when_no_tags() {
     assert!(tag_aggregates(&db).unwrap().is_empty());
     assert!(tag_session_counts(&db).unwrap().is_empty());
 }
+
+#[test]
+fn tag_aggregates_keeps_unknown_model_apart_and_spans_hours() {
+    let (_tmp, db) = setup();
+    let c = Connection::open(&db).unwrap();
+    // Two rows without a model, in different hours, inserted out of order.
+    for (uuid, ts, input) in [
+        ("n2", "2026-05-13T11:45:00Z", 7),
+        ("n1", "2026-05-13T09:15:00Z", 5),
+    ] {
+        c.execute(
+            "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, model, \
+              input_tokens, output_tokens, cache_read_tokens, cache_create_5m_tokens, cache_create_1h_tokens) \
+             VALUES (?, 's1', 'p1', 'assistant', ?, NULL, ?, 1, 2, 3, 4)",
+            rusqlite::params![uuid, ts, input],
+        )
+        .unwrap();
+    }
+    add_session_tag(&db, "s1", "auth").unwrap();
+
+    let rows = tag_aggregates(&db).unwrap();
+    assert_eq!(rows.len(), 2);
+    let unknown = rows.iter().find(|r| r.model.is_none()).expect("NULL model");
+    assert_eq!(unknown.input_tokens, 12);
+    assert_eq!(unknown.output_tokens, 2);
+    assert_eq!(unknown.cache_read_tokens, 4);
+    assert_eq!(unknown.cache_create_5m_tokens, 6);
+    assert_eq!(unknown.cache_create_1h_tokens, 8);
+    assert_eq!(unknown.first_seen.as_deref(), Some("2026-05-13T09:15:00Z"));
+    assert_eq!(unknown.last_seen.as_deref(), Some("2026-05-13T11:45:00Z"));
+}
