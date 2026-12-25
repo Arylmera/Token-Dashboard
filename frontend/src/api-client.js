@@ -259,7 +259,6 @@ window.DATA_READY = !_needsData ? Promise.resolve() : new Promise((resolve) => {
 
 window.RELOAD_DATA   = loadAll;     // back-compat alias
 window.RELOAD_RANGE  = reloadRange;
-window.RELOAD_DELTA  = loadDelta;
 window.RELOAD_STATIC = loadStatic;
 window.SET_CUSTOM_RANGE = setCustomRange;
 window.SET_PROMPT_QUERY = setPromptQuery;
