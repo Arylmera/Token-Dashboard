@@ -3,7 +3,7 @@
   "info": {
     "title": "Token Dashboard API",
     "version": "4.0.0",
-    "description": "Local HTTP API for the Token Dashboard. Reads `~/.claude/projects/` JSONL transcripts into SQLite, exposes per-prompt cost analytics, tool/file heatmaps, subagent attribution, cache analytics, project comparisons, and a rule-based tips engine. Everything runs locally; no auth, no telemetry. The only outbound network call is the user-initiated `POST /api/limits/sync_oauth` probe to api.anthropic.com.",
+    "description": "Local HTTP API for the Token Dashboard. Reads `~/.claude/projects/` JSONL transcripts into SQLite, exposes per-prompt cost analytics, tool/file heatmaps, subagent attribution, cache analytics, project comparisons, and a rule-based tips engine. Everything runs locally; no auth, no telemetry. Outbound calls: the rate-limit probe to api.anthropic.com (`POST /api/limits/sync_oauth`, also run at startup and after scans while `limits_source` is `oauth`, the default) and pulls from the remote sources you add.",
     "license": { "name": "MIT" }
   },
   "servers": [
@@ -743,6 +743,185 @@
           "400": { "description": "not SQLite / missing required tables" },
           "413": { "description": "upload too large" }
         }
+      }
+    },
+    "/api/day": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Everything recorded on one day",
+        "parameters": [{"name": "date", "in": "query", "required": true, "description": "YYYY-MM-DD", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "400": {"description": "date must be YYYY-MM-DD"}}
+      }
+    },
+    "/api/burn-rate": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Spend rate and projections",
+        "parameters": [{"name": "window_days", "in": "query", "required": false, "description": "1 to 90, default 7", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/anomalies": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Sessions with an unusual cost for their project",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}, {"name": "k", "in": "query", "required": false, "description": "z-score threshold, at least 0.5, default 3", "schema": {"type": "number"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/model_efficiency": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Cost and output per model",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/tool-costs": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Estimated cost per tool",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/verbosity": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Prompts whose answer was too long for them",
+        "parameters": [{"name": "min_chars", "in": "query", "required": false, "description": "1 to 1000000, default 200", "schema": {"type": "integer"}}, {"name": "top", "in": "query", "required": false, "description": "1 to 500, default 50", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/tags-summary": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Sessions, tokens and cost per tag",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/cache-stats": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Prompt-cache hit rate and savings per day",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/cache-stats/sessions": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Cache use of one day by session",
+        "parameters": [{"name": "date", "in": "query", "required": true, "description": "YYYY-MM-DD", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}, "400": {"description": "date must be YYYY-MM-DD"}}
+      }
+    },
+    "/api/budget/history": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Spend against budget by month",
+        "parameters": [{"name": "months", "in": "query", "required": false, "description": "1 to 36, default 6", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/budget/projects": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Month-to-date spend and cap per project",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Set the monthly cap of a project",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"slug": {"type": "string"}, "amount": {"type": "number"}}, "required": ["slug"]}}}},
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/budget-alerts": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Check the budget thresholds now; records the ones that fire",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/budget-alerts/config": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Alert thresholds and muted ones",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Change alert thresholds (omitted fields stay)",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"thresholds": {"type": "array", "items": {"type": "integer"}}, "muted": {"type": "array", "items": {"type": "integer"}}}}}}},
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/sync/snapshot": {
+      "get": {
+        "tags": ["io"],
+        "summary": "Usage rows for another machine; needs `Authorization: Bearer <token>`",
+        "parameters": [{"name": "since", "in": "query", "required": false, "description": "ISO 8601; omit for the full history", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "401": {"description": "bearer token mismatch"}, "503": {"description": "sharing is off"}}
+      }
+    },
+    "/api/sync/host": {
+      "get": {
+        "tags": ["read"],
+        "summary": "State of \"share this machine\"",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Turn sharing on or off",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"enabled": {"type": "boolean"}, "port": {"type": "integer"}, "token": {"type": "string"}}, "required": ["enabled"]}}}},
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/remote-sources": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Machines this one pulls from",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Add a machine",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"label": {"type": "string"}, "base_url": {"type": "string"}, "bearer": {"type": "string"}}, "required": ["label", "base_url"]}}}},
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/remote-sources/{id}": {
+      "delete": {
+        "tags": ["write"],
+        "summary": "Remove a machine",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"204": {"description": "Done"}}
+      }
+    },
+    "/api/remote-sources/{id}/toggle": {
+      "post": {
+        "tags": ["write"],
+        "summary": "Enable or disable a machine",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}}}},
+        "responses": {"204": {"description": "Done"}}
+      }
+    },
+    "/api/remote-sources/{id}/sync": {
+      "post": {
+        "tags": ["io"],
+        "summary": "Pull from a machine now",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/export.json": {
+      "get": {
+        "tags": ["io"],
+        "summary": "Sessions JSON download",
+        "parameters": [{"name": "limit", "in": "query", "required": false, "description": "row limit", "schema": {"type": "integer"}}, {"$ref": "#/components/parameters/Since"}, {"$ref": "#/components/parameters/Until"}, {"name": "tag", "in": "query", "required": false, "description": "only sessions with this tag", "schema": {"type": "string"}}, {"name": "provider", "in": "query", "required": false, "description": "only this provider", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
       }
     },
     "/api/openapi.json": {
