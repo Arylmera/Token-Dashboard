@@ -1163,18 +1163,19 @@ pub fn all_tags<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<TagRow>> {
 pub fn tag_aggregates<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<TagAggregateRow>> {
     let c = open_ro(db)?;
     let mut stmt = c.prepare(
-        "SELECT st.tag, m.model, \
-                COALESCE(SUM(m.input_tokens), 0)            AS input_tokens, \
-                COALESCE(SUM(m.output_tokens), 0)           AS output_tokens, \
-                COALESCE(SUM(m.cache_read_tokens), 0)       AS cache_read_tokens, \
-                COALESCE(SUM(m.cache_create_5m_tokens), 0)  AS cache_create_5m_tokens, \
-                COALESCE(SUM(m.cache_create_1h_tokens), 0)  AS cache_create_1h_tokens, \
-                MIN(m.timestamp)                            AS first_seen, \
-                MAX(m.timestamp)                            AS last_seen \
+        // usage_hourly: same sums as messages, a fraction of the rows.
+        "SELECT st.tag, NULLIF(h.model, '') AS model, \
+                COALESCE(SUM(h.input_tokens), 0)            AS input_tokens, \
+                COALESCE(SUM(h.output_tokens), 0)           AS output_tokens, \
+                COALESCE(SUM(h.cache_read_tokens), 0)       AS cache_read_tokens, \
+                COALESCE(SUM(h.cache_create_5m_tokens), 0)  AS cache_create_5m_tokens, \
+                COALESCE(SUM(h.cache_create_1h_tokens), 0)  AS cache_create_1h_tokens, \
+                MIN(h.first_ts)                             AS first_seen, \
+                MAX(h.last_ts)                              AS last_seen \
          FROM session_tags st \
-         JOIN messages m ON m.session_id = st.session_id \
-         WHERE m.type = 'assistant' \
-         GROUP BY st.tag, m.model \
+         JOIN usage_hourly h ON h.session_id = st.session_id \
+         WHERE h.type = 'assistant' \
+         GROUP BY st.tag, h.model \
          ORDER BY st.tag ASC",
     )?;
     let rows = stmt.query_map([], |r| {

@@ -68,16 +68,17 @@ pub fn allocations<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<ProjectAllocat
     let caps: HashMap<String, f64> = preferences::list_project_budgets(db)?.into_iter().collect();
 
     let mut stmt = conn.prepare(
-        "SELECT COALESCE(project_slug, '(none)') AS slug, model, \
+        // usage_hourly: same sums as messages, a fraction of the rows.
+        "SELECT project_slug AS slug, NULLIF(model, '') AS m, \
                 COALESCE(SUM(input_tokens), 0), \
                 COALESCE(SUM(output_tokens), 0), \
                 COALESCE(SUM(cache_read_tokens), 0), \
                 COALESCE(SUM(cache_create_5m_tokens), 0), \
                 COALESCE(SUM(cache_create_1h_tokens), 0) \
-         FROM messages \
+         FROM usage_hourly \
          WHERE type = 'assistant' \
-           AND substr(timestamp, 1, 10) >= strftime('%Y-%m-01', 'now') \
-         GROUP BY slug, model",
+           AND hour >= strftime('%Y-%m-01', 'now') \
+         GROUP BY slug, m",
     )?;
 
     // Group raw (slug, cost, tokens) records by canonical key.
