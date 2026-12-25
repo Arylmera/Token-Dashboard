@@ -257,8 +257,10 @@ test("changed preferences reach MOCK_DATA with a td:data event", async () => {
 });
 
 test("RELOAD_STATIC recovers the preferences after a failed first load", async () => {
-  const { data } = await boot({ "/api/overview": undefined });
+  const { data, api } = await boot({ "/api/overview": undefined });
   assert.equal(data().prefs, null);
+  // Changed since: the first load may have cached the old answer.
+  api["/api/preferences"] = { theme: "forge" };
   await window.RELOAD_STATIC();
-  assert.deepEqual(data().prefs, { theme: "dim" });
+  assert.deepEqual(data().prefs, { theme: "forge" });
 });
