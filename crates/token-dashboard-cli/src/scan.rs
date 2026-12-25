@@ -1,50 +1,12 @@
-#![allow(unused_imports)]
-// Auto-split from lib.rs during Phase 3 refactor.
-#![allow(clippy::module_inception)]
-
-use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse, Json,
-    },
-    routing::{get, post},
-    Router,
-};
-use futures::stream::{Stream, StreamExt};
-use serde::{Deserialize, Serialize};
-use token_dashboard_core::sources as src;
-use token_dashboard_core::tips::{all_tips, Tip};
-use token_dashboard_core::{
-    compute_limits, cost_for,
-    limits::LimitsSnapshot,
-    list_sources, preferences,
-    queries::{
-        add_session_tag, all_tags, daily_token_breakdown, dismiss_tip, expensive_prompts,
-        first_prompts, get_plan, hourly_breakdown, model_breakdown, normalise_tag, overview_totals,
-        phase_split, project_summary, recent_sessions, remove_session_tag, session_model_usage,
-        session_tags, session_turns, set_plan, skill_breakdown, tag_aggregates, tag_session_counts,
-        tool_token_breakdown, DailyRow, ExpensivePromptRow, ModelRow, OverviewTotals, ProjectRow,
-        SessionRow, SessionTurn, SkillRow, TagRow, ToolRow,
-    },
-    scan_dir, Pricing, ScanStats, Source, Usage,
-};
-use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
+use axum::{extract::State, response::Json};
+use serde::Serialize;
+use token_dashboard_core::{scan_dir, ScanStats};
 
-use crate::errors::{blocking, blocking_unit, ApiError};
-use crate::state::{AppState, RangeQs};
-use crate::util::{
-    clamp_limit, current_iso_z, days_to_ymd, deserialize_double_option, pragma_columns,
-    pragma_columns_attached, push_csv_row, round4, round6, tempfile_path, unix_compact_stamp,
-    MAX_UPLOAD_BYTES,
-};
+use crate::errors::ApiError;
+use crate::state::AppState;
 
 use crate::oauth::maybe_activity_oauth_sync;
 
