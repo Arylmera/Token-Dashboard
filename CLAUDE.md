@@ -21,6 +21,8 @@ crates/
                           No process model — just a library.
   token-dashboard-cli/    axum router + tokio bin (`token-dashboard`).
                           Owns the /api/* surface and the SSE bus.
+                          Handlers: src/routes/<domain>.rs, wired in
+                          routes/mod.rs::app.
   token-dashboard-tauri/  Tauri 2 desktop shell. Links the cli as a
                           library and calls app(state) directly inside
                           the tauri runtime — single process. The
