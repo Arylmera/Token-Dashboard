@@ -31,15 +31,18 @@ crates/
                           the one exception: it drives the `claude` CLI
                           (process.rs) and watches ~/.claude/projects/
                           (session_watch.rs), streaming events to the
-                          frontend over Tauri IPC channels.
+                          frontend over Tauri IPC channels. main.rs
+                          boots the server; windows, widget, tray, glass,
+                          alerts and updates have one module each.
   praetorium-core/        Pure parser/vault library (no Tauri, no db,
                           no async runtime) backing the Live feature.
 
 frontend/                 React 18 + esbuild (`entry.jsx` →
                           `frontend/dist/app.js`). The webview talks
                           directly to /api/* through the embedded
-                          server; the SSE consumer in api-client.js
-                          drives view refreshes.
+                          server. api-client.js fetches, mock-data.js
+                          shapes window.MOCK_DATA, stream-client.js holds
+                          the SSE connection that drives view refreshes.
 docs/                     plan, design, roadmap, inspiration.
 ```
 
@@ -49,7 +52,7 @@ Claude Code writes one JSONL file per session to `~/.claude/projects/<project-sl
 
 ## Conventions
 
-- **Fully local.** No telemetry, no remote calls for user data. Tests run offline. **Exception:** the user-initiated `POST /api/limits/sync` route makes one Anthropic API call with the user's saved key to read rate-limit headers; this is opt-in, never automatic, and disabled until the user saves a key in Settings.
+- **Fully local.** No telemetry, no remote calls for user data. Tests run offline. **Exception:** the user-initiated `POST /api/limits/sync_oauth` route makes one Anthropic API call with the user's saved key to read rate-limit headers; this is opt-in, never automatic, and disabled until the user saves a key in Settings.
 - **rusqlite parameter binding always.** Any `format!()` in a SQL statement must interpolate only internal, caller-controlled values (column names, placeholder lists). User-reachable values go through `?` via `params!` or `params_from_iter`.
 - **Streaming-snapshot dedup.** When adding scanner logic that joins the `messages` table, remember `(session_id, message_id)` is the dedup key, not `uuid`. See `scanner::evict_prior_snapshots` and the migration note in `db::migrate_add_message_id`.
 - **Launch queries stay on covering indexes.** `messages` rows are wide and the DB reaches several GB, so a windowed report that fetches them takes tens of seconds when the OS cache is cold (warm timings hide it). Aggregate over `usage_hourly`, or over `idx_messages_usage` / `idx_tools_usage` via `INDEXED BY`; extend the index when a report needs another column. A new index can also divert a query that names none (the prompts report went from 0.3 s to 75 s): re-time every report after adding one. In the frontend registry (`api-client.js`), only cheap endpoints may carry `first: true`: they gate the first paint.
@@ -75,7 +78,7 @@ The frontend bundle must exist at `frontend/dist/app.js` before `cargo run -p to
 - `top-strip.jsx` — `TopStrip`.
 - `daily-charts.jsx` — `DailyCharts`, `ChartAxis`; exports shared `rangeDaysFromKey` (imported back by overview.jsx).
 - `projects-table.jsx` — `ProjectsTable`. `models.jsx` — `ModelLeaderboard`, `ModelsCard` (`MODEL_COLORS`, `colorFor`). `top-tools.jsx` — `TopToolsCard`. `anomaly.jsx` — `AnomalyCard`. `recent-sessions.jsx` — `RecentSessions`.
-- Data via `window.MOCK_DATA` (populated by `api-client.js`). Endpoints used: `/api/overview`, `/api/limits`, `/api/budget`, `/api/phase_split`.
+- Data via `window.MOCK_DATA` (populated by `api-client.js`). Endpoints used: `/api/overview`, `/api/limits`, `/api/budget`, `/api/phase-split`.
 
 ## Customizing
 

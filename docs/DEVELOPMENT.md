@@ -60,8 +60,9 @@ crates/
 frontend/                 React 18 + esbuild (`entry.jsx` →
                           `frontend/dist/app.js`). The webview talks
                           directly to /api/* through the embedded
-                          server; the SSE consumer in api-client.js
-                          drives view refreshes.
+                          server. api-client.js fetches, mock-data.js
+                          shapes window.MOCK_DATA, stream-client.js holds
+                          the SSE connection that drives view refreshes.
 docs/                     plan, design, roadmap, inspiration.
 ```
 
