@@ -205,3 +205,24 @@ fn format_metric(metric: &str, overview: &serde_json::Value) -> String {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::format_metric;
+    use serde_json::json;
+
+    #[test]
+    fn tooltip_shows_cost_or_grouped_tokens() {
+        let o = json!({ "cost_usd": 12.345, "input_tokens": 1_234_000, "output_tokens": 567 });
+        assert_eq!(format_metric("cost", &o), "$12.35");
+        assert_eq!(format_metric("tokens", &o), "1,234,567 tokens");
+        // Every metric without a branch of its own falls back to tokens.
+        assert_eq!(format_metric("weekly", &o), "1,234,567 tokens");
+        assert_eq!(format_metric("cost", &json!({})), "$0.00");
+        assert_eq!(format_metric("tokens", &json!({})), "0 tokens");
+        assert_eq!(
+            format_metric("tokens", &json!({ "input_tokens": -1234 })),
+            "-1,234 tokens"
+        );
+    }
+}
