@@ -58,25 +58,15 @@ const useMockData = () => {
   return snap;
 };
 
+// api-client refetches the preferences on their stream event and announces the
+// new MOCK_DATA, so the widget needs no request or stream of its own.
 const usePrefs = () => {
-  const [prefs, setPrefs] = useState(null);
+  const [prefs, setPrefs] = useState(() => window.MOCK_DATA?.prefs ?? null);
   useEffect(() => {
-    let cancelled = false;
-    const load = () => fetch("/api/preferences")
-      .then((r) => r.json())
-      .then((d) => { if (!cancelled) setPrefs(d); })
-      .catch(() => {});
-    load();
-    // Re-read on preference SSE events (cheap, single endpoint).
-    let es = null;
-    try {
-      es = new EventSource("/api/stream");
-      es.addEventListener("preferences", load);
-    } catch (_) {}
-    return () => {
-      cancelled = true;
-      if (es) { try { es.close(); } catch (_) {} }
-    };
+    const read = () => { const p = window.MOCK_DATA?.prefs; if (p) setPrefs(p); };
+    read();
+    window.addEventListener("td:data", read);
+    return () => window.removeEventListener("td:data", read);
   }, []);
   return prefs;
 };
