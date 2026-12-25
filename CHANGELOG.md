@@ -10,6 +10,8 @@ human-curated highlights.
 
 ## [Unreleased]
 
+## [5.1.14] - 2026-12-25
+
 ### Added
 - Pricing for Claude Opus 5.6 and Sonnet 5.6.
 
