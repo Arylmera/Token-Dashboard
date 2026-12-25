@@ -3,16 +3,15 @@
 use axum::extract::{Query, State};
 use serde::Serialize;
 use token_dashboard_core::{
-    cost_for,
     queries::{first_prompts, recent_sessions, session_model_usage, session_tags},
-    Pricing, Usage,
+    Pricing,
 };
 
 use crate::errors::{blocking, ApiError};
 use crate::state::AppState;
 use crate::util::{push_csv_row, tempfile_path, unix_compact_stamp};
 
-use super::sessions::SessionsQs;
+use super::sessions::{roll_up_sessions, SessionsQs};
 
 #[derive(Serialize)]
 pub(crate) struct SessionExportRow {
@@ -44,28 +43,14 @@ pub(crate) fn compute_session_export(
     let tags_map = session_tags(path, &id_refs)?;
     let fp_map = first_prompts(path, &id_refs)?;
 
-    use std::collections::HashMap;
-    let mut cost: HashMap<String, f64> = ids.iter().map(|s| (s.clone(), 0.0)).collect();
-    let mut top_model: HashMap<String, (Option<String>, i64)> =
-        ids.iter().map(|s| (s.clone(), (None, -1))).collect();
-    for u in &usage {
-        let cr = cost_for(&u.model, &Usage::from(u), pricing);
-        if let Some(usd) = cr.usd {
-            *cost.entry(u.session_id.clone()).or_default() += usd;
-        }
-        let billable =
-            u.input_tokens + u.output_tokens + u.cache_create_5m_tokens + u.cache_create_1h_tokens;
-        let entry = top_model.entry(u.session_id.clone()).or_insert((None, -1));
-        if billable > entry.1 {
-            *entry = (Some(u.model.clone()), billable);
-        }
-    }
+    let mut rollups = roll_up_sessions(&usage, pricing);
 
     Ok(rows
         .into_iter()
-        .map(|r| SessionExportRow {
-            cost_usd: cost.get(&r.session_id).copied().unwrap_or(0.0),
-            model: top_model.get(&r.session_id).and_then(|(m, _)| m.clone()),
+        .map(|r| (rollups.remove(&r.session_id).unwrap_or_default(), r))
+        .map(|(rollup, r)| SessionExportRow {
+            cost_usd: rollup.cost_usd,
+            model: rollup.model,
             tags: tags_map.get(&r.session_id).cloned().unwrap_or_default(),
             first_prompt: fp_map.get(&r.session_id).cloned(),
             session_id: r.session_id,

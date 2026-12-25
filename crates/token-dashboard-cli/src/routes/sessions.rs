@@ -1,5 +1,7 @@
 //! Session list and turn-by-turn detail.
 
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path as AxumPath, Query, State},
     response::Json,
@@ -9,9 +11,9 @@ use token_dashboard_core::{
     cost_for,
     queries::{
         first_prompts, recent_sessions, session_model_usage, session_tags, session_turns,
-        SessionRow, SessionTurn,
+        SessionModelUsage, SessionRow, SessionTurn,
     },
-    Usage,
+    Pricing, Usage,
 };
 
 use crate::errors::{blocking, ApiError};
@@ -54,6 +56,37 @@ pub(crate) struct SessionsResponse {
     pub(crate) first_prompt: Option<String>,
 }
 
+/// Spend of one session across the models it used.
+#[derive(Default)]
+pub(crate) struct SessionRollup {
+    pub(crate) cost_usd: f64,
+    pub(crate) estimated: bool,
+    /// The model with the most billable tokens; the first one wins a tie.
+    pub(crate) model: Option<String>,
+    top_billable: i64,
+}
+
+/// Price every (session, model) row and add it up per session.
+pub(crate) fn roll_up_sessions(
+    usage: &[SessionModelUsage],
+    pricing: &Pricing,
+) -> HashMap<String, SessionRollup> {
+    let mut out: HashMap<String, SessionRollup> = HashMap::new();
+    for u in usage {
+        let entry = out.entry(u.session_id.clone()).or_default();
+        let cost = cost_for(&u.model, &Usage::from(u), pricing);
+        entry.cost_usd += cost.usd.unwrap_or(0.0);
+        entry.estimated |= cost.estimated;
+        let billable =
+            u.input_tokens + u.output_tokens + u.cache_create_5m_tokens + u.cache_create_1h_tokens;
+        if entry.model.is_none() || billable > entry.top_billable {
+            entry.model = Some(u.model.clone());
+            entry.top_billable = billable;
+        }
+    }
+    out
+}
+
 pub(crate) async fn sessions(
     State(s): State<AppState>,
     Query(q): Query<SessionsQs>,
@@ -84,8 +117,6 @@ pub(crate) async fn sessions(
 
     let ids: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
 
-    // Per-session cost: sum cost_for() across each (session, model) row,
-    // tracking the top-billable model per session for display.
     let pricing = s.pricing.clone();
     let path_for_usage = path.clone();
     let ids_for_usage = ids.clone();
@@ -96,27 +127,7 @@ pub(crate) async fn sessions(
     .await?
     .0;
 
-    use std::collections::HashMap;
-    let mut cost: HashMap<String, f64> = ids.iter().map(|s| (s.clone(), 0.0)).collect();
-    let mut estimated: HashMap<String, bool> = ids.iter().map(|s| (s.clone(), false)).collect();
-    // (model, billable_tokens) — winner has the most billable.
-    let mut top: HashMap<String, (Option<String>, i64)> =
-        ids.iter().map(|s| (s.clone(), (None, -1))).collect();
-    for u in &usage {
-        let cr = cost_for(&u.model, &Usage::from(u), &pricing);
-        if let Some(usd) = cr.usd {
-            *cost.entry(u.session_id.clone()).or_default() += usd;
-        }
-        if cr.estimated {
-            estimated.insert(u.session_id.clone(), true);
-        }
-        let billable =
-            u.input_tokens + u.output_tokens + u.cache_create_5m_tokens + u.cache_create_1h_tokens;
-        let entry = top.entry(u.session_id.clone()).or_insert((None, -1));
-        if billable > entry.1 {
-            *entry = (Some(u.model.clone()), billable);
-        }
-    }
+    let mut rollups = roll_up_sessions(&usage, &pricing);
 
     // Tags lookup.
     let path_for_tags = path.clone();
@@ -141,10 +152,11 @@ pub(crate) async fn sessions(
     let mut out: Vec<SessionsResponse> = Vec::with_capacity(rows.len());
     for row in rows {
         let sid = row.session_id.clone();
+        let rollup = rollups.remove(&sid).unwrap_or_default();
         out.push(SessionsResponse {
-            cost_usd: round6(cost.remove(&sid).unwrap_or(0.0)),
-            cost_estimated: estimated.remove(&sid).unwrap_or(false),
-            model: top.remove(&sid).and_then(|(m, _)| m),
+            cost_usd: round6(rollup.cost_usd),
+            cost_estimated: rollup.estimated,
+            model: rollup.model,
             tags: tag_map.remove(&sid).unwrap_or_default(),
             first_prompt: first_prompt_map.remove(&sid),
             base: row,
