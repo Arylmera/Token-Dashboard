@@ -49,6 +49,7 @@ const API = {
   "/api/hourly": hours,
   "/api/activity": [{ dow: 0, hour: 5, turns: 2 }, { dow: 1, hour: 0, turns: 3 }, { dow: 2, hour: 24, turns: 9 }],
   "/api/plan": { plan: "pro" },
+  "/api/preferences": { theme: "dim" },
 };
 
 let copy = 0;
@@ -56,10 +57,11 @@ async function boot(over = {}) {
   const api = { ...API, ...over };
   const sources = [];
   const calls = [];
+  const events = [];
   const document = { documentElement: { dataset: {} } };
   Object.assign(globalThis, {
     document,
-    window: { location: { search: "" }, dispatchEvent() {} },
+    window: { location: { search: "" }, dispatchEvent(e) { events.push(e.type); } },
     CustomEvent: class { constructor(type) { this.type = type; } },
     EventSource: class {
       constructor(url) { this.url = url; this.on = {}; sources.push(this); }
@@ -80,7 +82,7 @@ async function boot(over = {}) {
   await import(`./api-client.js?shape=${++copy}`);
   await window.DATA_READY;
   await settle();
-  return { sources, calls, timers, document, data: () => window.MOCK_DATA };
+  return { api, sources, calls, events, timers, document, data: () => window.MOCK_DATA };
 }
 const settle = async () => { for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r)); };
 const day = (iso) => new RealDate(iso).toLocaleDateString(undefined, { month: "short", day: "2-digit" });
@@ -227,4 +229,36 @@ test("a stream that never speaks is replaced by polling", async () => {
   watchdog.fn();
   assert.equal(sources[0].closed, true);
   assert.equal(timers.at(-1).ms, 15_000);
+});
+
+test("the first greeting stops the watchdog and resets the backoff", async () => {
+  const { sources, timers } = await boot();
+  sources[0].emit("error");
+  timers.at(-1).fn();
+  const watchdog = timers.at(-1);
+  assert.equal(watchdog.ms, 90_000);
+  sources[1].emit("hello");
+  await settle();
+  assert.equal(watchdog.cleared, true);
+  sources[1].emit("error");
+  assert.equal(timers.at(-1).ms, 1000);
+});
+
+// The widget and the theme sync read MOCK_DATA.prefs whenever td:data fires.
+test("changed preferences reach MOCK_DATA with a td:data event", async () => {
+  const { api, sources, events, data } = await boot();
+  assert.deepEqual(data().prefs, { theme: "dim" });
+  api["/api/preferences"] = { theme: "forge" };
+  events.length = 0;
+  sources[0].emit("preferences");
+  await settle();
+  assert.deepEqual(data().prefs, { theme: "forge" });
+  assert.deepEqual(events, ["td:data"]);
+});
+
+test("RELOAD_STATIC recovers the preferences after a failed first load", async () => {
+  const { data } = await boot({ "/api/overview": undefined });
+  assert.equal(data().prefs, null);
+  await window.RELOAD_STATIC();
+  assert.deepEqual(data().prefs, { theme: "dim" });
 });
