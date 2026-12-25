@@ -127,7 +127,12 @@ pub(crate) async fn run_scan_and_broadcast(
     // Best-effort budget-threshold check. Failure must not abort the scan path.
     // `check` persists the fired state internally so subsequent calls won't re-fire
     // already-crossed thresholds within the same month.
-    if let Ok(result) = token_dashboard_core::budget_alerts::check(s.db_path.as_ref()) {
+    // SQLite work, so it stays off the async workers like the scan itself.
+    let db = s.db_path.clone();
+    let check = tokio::task::spawn_blocking(move || {
+        token_dashboard_core::budget_alerts::check(db.as_ref())
+    });
+    if let Ok(Ok(result)) = check.await {
         if !result.newly_crossed.is_empty() {
             let _ = s.events.send(serde_json::json!({
                 "type": "budget_alert",
