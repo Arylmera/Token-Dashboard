@@ -109,17 +109,7 @@ pub(crate) async fn overview(
     .0;
     let mut cost_usd = 0.0;
     for m in models {
-        let r = cost_for(
-            &m.model,
-            &Usage {
-                input_tokens: m.input_tokens,
-                output_tokens: m.output_tokens,
-                cache_read_tokens: m.cache_read_tokens,
-                cache_create_5m_tokens: m.cache_create_5m_tokens,
-                cache_create_1h_tokens: m.cache_create_1h_tokens,
-            },
-            &s.pricing,
-        );
+        let r = cost_for(&m.model, &Usage::from(&m), &s.pricing);
         if let Some(usd) = r.usd {
             cost_usd += usd;
         }
@@ -233,17 +223,7 @@ pub(crate) async fn daily(
     let pricing = s.pricing.clone();
     let mut cost_by_day: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for r in priced {
-        let cr = cost_for(
-            &r.model,
-            &Usage {
-                input_tokens: r.input_tokens,
-                output_tokens: r.output_tokens,
-                cache_read_tokens: r.cache_read_tokens,
-                cache_create_5m_tokens: r.cache_create_5m_tokens,
-                cache_create_1h_tokens: r.cache_create_1h_tokens,
-            },
-            &pricing,
-        );
+        let cr = cost_for(&r.model, &Usage::from(&r), &pricing);
         if let Some(usd) = cr.usd {
             *cost_by_day.entry(r.day).or_insert(0.0) += usd;
         }
@@ -361,26 +341,13 @@ pub(crate) async fn day(
     .await?
     .0;
 
-    let usage = |i, o, cr, c5, c1| Usage {
-        input_tokens: i,
-        output_tokens: o,
-        cache_read_tokens: cr,
-        cache_create_5m_tokens: c5,
-        cache_create_1h_tokens: c1,
-    };
     let price = |model: &str, u: &Usage| cost_for(model, u, &pricing).usd.unwrap_or(0.0);
 
     let mut by_model: Vec<DayGroupCost> = Vec::new();
     let mut total_cost = 0.0;
     let (mut ti, mut to, mut tcr, mut tcc) = (0i64, 0i64, 0i64, 0i64);
     for m in &model_rows {
-        let u = usage(
-            m.input_tokens,
-            m.output_tokens,
-            m.cache_read_tokens,
-            m.cache_create_5m_tokens,
-            m.cache_create_1h_tokens,
-        );
+        let u = Usage::from(m);
         let c = price(&m.model, &u);
         let tok = display_tokens(
             m.input_tokens,
@@ -408,13 +375,7 @@ pub(crate) async fn day(
     let mut proj_map: std::collections::HashMap<String, (f64, i64)> =
         std::collections::HashMap::new();
     for p in &proj_rows {
-        let u = usage(
-            p.input_tokens,
-            p.output_tokens,
-            p.cache_read_tokens,
-            p.cache_create_5m_tokens,
-            p.cache_create_1h_tokens,
-        );
+        let u = Usage::from(p);
         let e = proj_map.entry(p.project_slug.clone()).or_insert((0.0, 0));
         e.0 += price(&p.model, &u);
         e.1 += display_tokens(
@@ -449,13 +410,7 @@ pub(crate) async fn day(
         if !(0..24).contains(&r.hour) {
             continue;
         }
-        let u = usage(
-            r.input_tokens,
-            r.output_tokens,
-            r.cache_read_tokens,
-            r.cache_create_5m_tokens,
-            r.cache_create_1h_tokens,
-        );
+        let u = Usage::from(r);
         let slot = &mut hourly[r.hour as usize];
         slot.cost += price(&r.model, &u);
         slot.tokens += display_tokens(
@@ -476,13 +431,7 @@ pub(crate) async fn day(
     let mut sess_map: std::collections::HashMap<String, DaySessionCost> =
         std::collections::HashMap::new();
     for r in &sess_rows {
-        let u = usage(
-            r.input_tokens,
-            r.output_tokens,
-            r.cache_read_tokens,
-            r.cache_create_5m_tokens,
-            r.cache_create_1h_tokens,
-        );
+        let u = Usage::from(r);
         let c = price(&r.model, &u);
         let tok = display_tokens(
             r.input_tokens,
@@ -636,20 +585,10 @@ pub(crate) async fn by_model(
     let out = rows
         .into_iter()
         .map(|m| {
-            let cost_usd = cost_for(
-                &m.model,
-                &Usage {
-                    input_tokens: m.input_tokens,
-                    output_tokens: m.output_tokens,
-                    cache_read_tokens: m.cache_read_tokens,
-                    cache_create_5m_tokens: m.cache_create_5m_tokens,
-                    cache_create_1h_tokens: m.cache_create_1h_tokens,
-                },
-                &pricing,
-            )
-            .usd
-            .map(round4)
-            .unwrap_or(0.0);
+            let cost_usd = cost_for(&m.model, &Usage::from(&m), &pricing)
+                .usd
+                .map(round4)
+                .unwrap_or(0.0);
             ModelRowWithCost { row: m, cost_usd }
         })
         .collect();
@@ -715,21 +654,7 @@ pub(crate) async fn tags_summary(
         let cost = row
             .model
             .as_deref()
-            .map(|m| {
-                cost_for(
-                    m,
-                    &Usage {
-                        input_tokens: row.input_tokens,
-                        output_tokens: row.output_tokens,
-                        cache_read_tokens: row.cache_read_tokens,
-                        cache_create_5m_tokens: row.cache_create_5m_tokens,
-                        cache_create_1h_tokens: row.cache_create_1h_tokens,
-                    },
-                    &pricing,
-                )
-                .usd
-                .unwrap_or(0.0)
-            })
+            .map(|m| cost_for(m, &Usage::from(&row), &pricing).usd.unwrap_or(0.0))
             .unwrap_or(0.0);
         entry.cost_usd += cost;
         entry.total_tokens += row.input_tokens
@@ -843,17 +768,7 @@ pub(crate) async fn hourly(
         slot.cache_read_tokens += r.cache_read_tokens;
         slot.cache_create_5m_tokens += r.cache_create_5m_tokens;
         slot.cache_create_1h_tokens += r.cache_create_1h_tokens;
-        let cr = cost_for(
-            &r.model,
-            &Usage {
-                input_tokens: r.input_tokens,
-                output_tokens: r.output_tokens,
-                cache_read_tokens: r.cache_read_tokens,
-                cache_create_5m_tokens: r.cache_create_5m_tokens,
-                cache_create_1h_tokens: r.cache_create_1h_tokens,
-            },
-            &pricing,
-        );
+        let cr = cost_for(&r.model, &Usage::from(&r), &pricing);
         if let Some(usd) = cr.usd {
             slot.cost_usd += usd;
         }
@@ -940,17 +855,7 @@ pub(crate) async fn phase_split_endpoint(
         bin.billable_tokens += billable;
         bin.cache_read_tokens += r.cache_read_tokens;
         if let Some(model) = r.model.as_deref() {
-            let cr = cost_for(
-                model,
-                &Usage {
-                    input_tokens: r.input_tokens,
-                    output_tokens: r.output_tokens,
-                    cache_read_tokens: r.cache_read_tokens,
-                    cache_create_5m_tokens: r.cache_create_5m_tokens,
-                    cache_create_1h_tokens: r.cache_create_1h_tokens,
-                },
-                &pricing,
-            );
+            let cr = cost_for(model, &Usage::from(&r), &pricing);
             if let Some(usd) = cr.usd {
                 bin.cost_usd += usd;
             }
@@ -1910,17 +1815,7 @@ pub(crate) fn compute_session_export(
     let mut top_model: HashMap<String, (Option<String>, i64)> =
         ids.iter().map(|s| (s.clone(), (None, -1))).collect();
     for u in &usage {
-        let cr = cost_for(
-            &u.model,
-            &Usage {
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                cache_read_tokens: u.cache_read_tokens,
-                cache_create_5m_tokens: u.cache_create_5m_tokens,
-                cache_create_1h_tokens: u.cache_create_1h_tokens,
-            },
-            pricing,
-        );
+        let cr = cost_for(&u.model, &Usage::from(u), pricing);
         if let Some(usd) = cr.usd {
             *cost.entry(u.session_id.clone()).or_default() += usd;
         }
@@ -2245,20 +2140,7 @@ pub(crate) async fn prompts(
     let mut out: Vec<PromptResponse> = Vec::with_capacity(rows.len());
     for row in rows {
         let estimated_cost_usd = match row.model.as_deref() {
-            Some(model) => {
-                cost_for(
-                    model,
-                    &Usage {
-                        input_tokens: row.input_tokens,
-                        output_tokens: row.output_tokens,
-                        cache_read_tokens: row.cache_read_tokens,
-                        cache_create_5m_tokens: row.cache_create_5m_tokens,
-                        cache_create_1h_tokens: row.cache_create_1h_tokens,
-                    },
-                    &pricing,
-                )
-                .usd
-            }
+            Some(model) => cost_for(model, &Usage::from(&row), &pricing).usd,
             None => None,
         };
         out.push(PromptResponse {
@@ -2441,17 +2323,7 @@ pub(crate) async fn sessions(
     let mut top: HashMap<String, (Option<String>, i64)> =
         ids.iter().map(|s| (s.clone(), (None, -1))).collect();
     for u in &usage {
-        let cr = cost_for(
-            &u.model,
-            &Usage {
-                input_tokens: u.input_tokens,
-                output_tokens: u.output_tokens,
-                cache_read_tokens: u.cache_read_tokens,
-                cache_create_5m_tokens: u.cache_create_5m_tokens,
-                cache_create_1h_tokens: u.cache_create_1h_tokens,
-            },
-            &pricing,
-        );
+        let cr = cost_for(&u.model, &Usage::from(u), &pricing);
         if let Some(usd) = cr.usd {
             *cost.entry(u.session_id.clone()).or_default() += usd;
         }

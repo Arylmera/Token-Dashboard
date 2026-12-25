@@ -109,6 +109,38 @@ pub struct Usage {
     pub cache_create_1h_tokens: i64,
 }
 
+/// Query rows that carry the five usage columns convert straight to `Usage`,
+/// so a caller prices a row with `cost_for(model, &Usage::from(&row), …)`.
+macro_rules! usage_from_rows {
+    ($($row:ty),+ $(,)?) => {$(
+        impl From<&$row> for Usage {
+            fn from(r: &$row) -> Self {
+                Self {
+                    input_tokens: r.input_tokens,
+                    output_tokens: r.output_tokens,
+                    cache_read_tokens: r.cache_read_tokens,
+                    cache_create_5m_tokens: r.cache_create_5m_tokens,
+                    cache_create_1h_tokens: r.cache_create_1h_tokens,
+                }
+            }
+        }
+    )+};
+}
+
+usage_from_rows!(
+    crate::day::DayHourRow,
+    crate::day::DayModelRow,
+    crate::day::DayProjectRow,
+    crate::day::DaySessionRow,
+    crate::queries::DailyModelRow,
+    crate::queries::ExpensivePromptRow,
+    crate::queries::HourlyRow,
+    crate::queries::ModelRow,
+    crate::queries::PhaseSplitRow,
+    crate::queries::SessionModelUsage,
+    crate::queries::TagAggregateRow,
+);
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CostBreakdown {
     pub input: f64,
