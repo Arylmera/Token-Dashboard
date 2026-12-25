@@ -2,6 +2,7 @@
 
 use axum::{extract::State, response::Json};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use token_dashboard_core::preferences;
 
 use crate::errors::{blocking, ApiError};
@@ -115,90 +116,61 @@ pub(crate) async fn preferences_post(
     let resp = blocking(move || -> rusqlite::Result<serde_json::Value> {
         let p = path.as_ref();
         let mut out = serde_json::Map::new();
-        out.insert("ok".into(), serde_json::Value::Bool(true));
+        out.insert("ok".into(), json!(true));
+        // Echo a stored value to the caller and tell open windows about it.
+        let publish = |out: &mut serde_json::Map<_, _>, key: &str, stored: serde_json::Value| {
+            let _ = events.send(json!({"type": "preferences", key: stored}));
+            out.insert(key.into(), stored);
+        };
 
         if let Some(v) = body.badge_metric {
             let stored = preferences::set_badge_metric(p, &v)?;
-            let _ = events.send(serde_json::json!({"type": "preferences", "badge_metric": stored}));
-            out.insert("badge_metric".into(), serde_json::Value::String(stored));
+            publish(&mut out, "badge_metric", json!(stored));
         }
         if let Some(v) = body.badge_window_mode {
             let stored = preferences::set_badge_window_mode(p, &v)?;
-            let _ = events
-                .send(serde_json::json!({"type": "preferences", "badge_window_mode": stored}));
-            out.insert(
-                "badge_window_mode".into(),
-                serde_json::Value::String(stored),
-            );
+            publish(&mut out, "badge_window_mode", json!(stored));
         }
         if let Some(v) = body.glass_enabled {
             let stored = preferences::set_glass_enabled(p, v)?;
-            let _ =
-                events.send(serde_json::json!({"type": "preferences", "glass_enabled": stored}));
-            out.insert("glass_enabled".into(), serde_json::Value::Bool(stored));
+            publish(&mut out, "glass_enabled", json!(stored));
         }
         if let Some(v) = body.glass_opacity {
             let stored = preferences::set_glass_opacity(p, v)?;
-            let _ =
-                events.send(serde_json::json!({"type": "preferences", "glass_opacity": stored}));
-            out.insert("glass_opacity".into(), serde_json::Value::from(stored));
+            publish(&mut out, "glass_opacity", json!(stored));
         }
         if let Some(v) = body.badge_dock_enabled {
             let stored = preferences::set_badge_dock_enabled(p, v)?;
-            let _ = events
-                .send(serde_json::json!({"type": "preferences", "badge_dock_enabled": stored}));
-            out.insert("badge_dock_enabled".into(), serde_json::Value::Bool(stored));
+            publish(&mut out, "badge_dock_enabled", json!(stored));
         }
         if let Some(v) = body.badge_menubar_enabled {
             let stored = preferences::set_badge_menubar_enabled(p, v)?;
-            let _ = events
-                .send(serde_json::json!({"type": "preferences", "badge_menubar_enabled": stored}));
-            out.insert(
-                "badge_menubar_enabled".into(),
-                serde_json::Value::Bool(stored),
-            );
+            publish(&mut out, "badge_menubar_enabled", json!(stored));
         }
         if let Some(v) = body.limits_enabled {
             let stored = preferences::set_limits_enabled(p, v)?;
-            let _ =
-                events.send(serde_json::json!({"type": "preferences", "limits_enabled": stored}));
-            out.insert("limits_enabled".into(), serde_json::Value::Bool(stored));
+            publish(&mut out, "limits_enabled", json!(stored));
         }
         if let Some(v) = body.power_level {
             let stored = preferences::set_power_level(p, v)?;
-            let _ = events.send(serde_json::json!({"type": "preferences", "power_level": stored}));
-            out.insert("power_level".into(), serde_json::Value::from(stored));
+            publish(&mut out, "power_level", json!(stored));
         }
         if let Some(v) = body.multi_provider_enabled {
             let stored = preferences::set_multi_provider_enabled(p, v)?;
-            let _ = events
-                .send(serde_json::json!({"type": "preferences", "multi_provider_enabled": stored}));
-            out.insert(
-                "multi_provider_enabled".into(),
-                serde_json::Value::Bool(stored),
-            );
+            publish(&mut out, "multi_provider_enabled", json!(stored));
         }
         if let Some(v) = body.theme {
             let stored = preferences::set_theme(p, &v)?;
-            let echo = stored
-                .clone()
-                .map(serde_json::Value::String)
-                .unwrap_or(serde_json::Value::Null);
-            let _ = events.send(serde_json::json!({"type": "preferences", "theme": echo.clone()}));
-            out.insert("theme".into(), echo);
+            publish(&mut out, "theme", json!(stored));
         }
+        // Reset times are echoed without an event, unlike every other key.
         for (k, v) in [
             ("limits_five_hour_reset_at", body.limits_five_hour_reset_at),
             ("limits_weekly_reset_at", body.limits_weekly_reset_at),
         ] {
             if let Some(next) = v {
                 let stored = preferences::set_limit_reset_at(p, k, next.as_deref())?;
-                out.insert(
-                    k.into(),
-                    stored
-                        .map(serde_json::Value::String)
-                        .unwrap_or(serde_json::Value::Null),
-                );
+                out.insert(k.into(), json!(stored));
             }
         }
         for (k, v) in [
@@ -210,40 +182,23 @@ pub(crate) async fn preferences_post(
         ] {
             if let Some(next) = v {
                 let stored = preferences::set_limit_cap_override(p, k, next)?;
-                let _ = events.send(serde_json::json!({"type": "preferences", k: stored}));
-                out.insert(
-                    k.into(),
-                    stored
-                        .map(serde_json::Value::from)
-                        .unwrap_or(serde_json::Value::Null),
-                );
+                publish(&mut out, k, json!(stored));
             }
         }
         if let Some(v) = body.limits_source {
             let stored = preferences::set_limits_source(p, &v)?;
-            let _ =
-                events.send(serde_json::json!({"type": "preferences", "limits_source": stored}));
-            out.insert("limits_source".into(), serde_json::Value::String(stored));
+            publish(&mut out, "limits_source", json!(stored));
         }
         if let Some(v) = body.widget_metrics {
             let stored = preferences::set_widget_metrics(p, &v)?;
-            let _ =
-                events.send(serde_json::json!({"type": "preferences", "widget_metrics": stored}));
-            out.insert(
-                "widget_metrics".into(),
-                serde_json::Value::Array(
-                    stored.into_iter().map(serde_json::Value::String).collect(),
-                ),
-            );
+            publish(&mut out, "widget_metrics", json!(stored));
         }
+        // Widget open/close requests are written here; the Tauri shell
+        // reconciles the actual window state via its own poller. For headless
+        // cli runs the flag is a no-op but persists for the next launch.
         if let Some(v) = body.widget_open {
-            // Widget open/close requests are written here; the Tauri
-            // shell reconciles the actual window state via its own poller.
-            // For headless cli runs the flag is a no-op but persists for
-            // the next launch.
             let stored = preferences::set_widget_open(p, v)?;
-            let _ = events.send(serde_json::json!({"type": "preferences", "widget_open": stored}));
-            out.insert("widget_open".into(), serde_json::Value::Bool(stored));
+            publish(&mut out, "widget_open", json!(stored));
         }
         Ok(serde_json::Value::Object(out))
     })
