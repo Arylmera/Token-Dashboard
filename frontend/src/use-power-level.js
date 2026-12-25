@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { bootPrefs, loadPrefs } from "./boot-prefs.js";
 import { clampLevel, MIN_LEVEL } from "./levels.js";
 
 const EVENT = "td:level-changed";
@@ -8,12 +9,11 @@ export const broadcastPowerLevel = (next) => {
 };
 
 export const usePowerLevel = () => {
-  const [level, setLevel] = useState(MIN_LEVEL);
-  const [loaded, setLoaded] = useState(false);
+  const [level, setLevel] = useState(() => clampLevel(bootPrefs()?.power_level ?? MIN_LEVEL));
+  const [loaded, setLoaded] = useState(() => bootPrefs() !== null);
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/preferences", { cache: "no-store" })
-      .then((r) => r.json())
+    loadPrefs()
       .then((d) => { if (!cancelled && d && d.power_level != null) setLevel(clampLevel(d.power_level)); })
       .catch(() => {})
       .finally(() => { if (!cancelled) setLoaded(true); });

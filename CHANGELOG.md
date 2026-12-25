@@ -10,6 +10,21 @@ human-curated highlights.
 
 ## [Unreleased]
 
+## [5.1.14] - 2026-12-25
+
+### Added
+- Pricing for Claude Opus 5.6 and Sonnet 5.6.
+
+### Changed
+- Launch after days without opening the app no longer waits on the disk:
+  the reports read compact covering indexes, and the first screen paints
+  before the slower ones land. The first launch after updating builds those
+  indexes once, on a large history this takes a few extra seconds.
+- Catching up on a backlog of transcripts commits in batches instead of once
+  per row, and no longer replays files whose date changed but not their size.
+- The database's write-ahead log shrinks back after a scan instead of keeping
+  its largest size.
+
 ## [4.1.6] - 2026-05-25
 
 ### Added

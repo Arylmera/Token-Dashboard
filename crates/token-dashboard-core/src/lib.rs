@@ -27,6 +27,7 @@ pub mod preferences;
 pub mod pricing;
 pub mod providers;
 pub mod queries;
+mod record;
 pub mod remote_sources;
 mod rollup;
 pub mod scanner;

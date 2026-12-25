@@ -72,7 +72,7 @@ Claude Code writes one JSONL file per session to
 message record; usage fields live at `message.usage` and the model
 identifier at `message.model`. The scanner
 (`crates/token-dashboard-core/src/scanner.rs`) is incremental — it
-tracks each file's mtime and byte offset in the `files` table and only
+tracks each file's byte offset in the `files` table and only
 reads new bytes on subsequent scans.
 
 ## Configuration

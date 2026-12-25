@@ -356,8 +356,8 @@ pub fn tool_token_breakdown<P: AsRef<Path>>(
         "SELECT tc.tool_name AS tool_name, \
                 COUNT(*) AS calls, \
                 COALESCE(SUM(tr.result_tokens),0) AS result_tokens \
-         FROM tool_calls tc \
-         LEFT JOIN tool_calls tr \
+         FROM tool_calls tc INDEXED BY idx_tools_usage \
+         LEFT JOIN tool_calls tr INDEXED BY idx_tools_result \
                 ON tr.tool_name = '_tool_result' \
                AND tr.session_id = tc.session_id \
                AND tr.use_id = tc.use_id \
@@ -490,7 +490,7 @@ pub fn hourly_breakdown<P: AsRef<Path>>(
                 COALESCE(SUM(cache_read_tokens),0)       AS cache_read_tokens, \
                 COALESCE(SUM(cache_create_5m_tokens),0)  AS cache_create_5m_tokens, \
                 COALESCE(SUM(cache_create_1h_tokens),0)  AS cache_create_1h_tokens \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND timestamp IS NOT NULL \
            AND timestamp >= datetime('now', ?){prov} \
          GROUP BY hour_ago, model"
@@ -591,6 +591,10 @@ pub fn phase_split<P: AsRef<Path>>(
     let (rng, mut args) = range_clause(since, until, "m.timestamp");
     let (prov, prov_args) = provider_clause_on("m.provider", provider);
     args.extend(prov_args);
+    // Tool counts are grouped first, over the same window: a lookup per message
+    // is a random read each on a cold cache. Only the lower bound applies there,
+    // since a tool call is never older than its message but may be newer.
+    let tools_since = since.unwrap_or("");
     let plan_in = vec!["?"; PLAN_TOOLS.len()].join(",");
     let exec_in = vec!["?"; EXECUTE_TOOLS.len()].join(",");
     let sql = format!(
@@ -600,21 +604,21 @@ pub fn phase_split<P: AsRef<Path>>(
                 COALESCE(m.cache_read_tokens,0) AS cache_read_tokens, \
                 COALESCE(m.cache_create_5m_tokens,0) AS cache_create_5m_tokens, \
                 COALESCE(m.cache_create_1h_tokens,0) AS cache_create_1h_tokens, \
-                SUM(CASE WHEN tc.tool_name IN ({plan_in}) THEN 1 ELSE 0 END) AS plan_n, \
-                SUM(CASE WHEN tc.tool_name IN ({exec_in}) THEN 1 ELSE 0 END) AS exec_n, \
-                SUM(CASE WHEN tc.tool_name IS NOT NULL \
-                          AND tc.tool_name != '_tool_result' \
-                          AND tc.tool_name NOT IN ({plan_in}) \
-                          AND tc.tool_name NOT IN ({exec_in}) \
-                         THEN 1 ELSE 0 END) AS other_n \
-         FROM messages m \
-         LEFT JOIN tool_calls tc \
-                ON tc.message_uuid = m.uuid AND tc.tool_name != '_tool_result' \
-         WHERE m.type='assistant' AND m.is_sidechain = 0 {rng}{prov} \
-         GROUP BY m.uuid"
+                t.plan_n, t.exec_n, t.other_n \
+         FROM messages m INDEXED BY idx_messages_usage \
+         LEFT JOIN ( \
+            SELECT message_uuid, \
+                   SUM(tool_name IN ({plan_in})) AS plan_n, \
+                   SUM(tool_name IN ({exec_in})) AS exec_n, \
+                   SUM(tool_name NOT IN ({plan_in}) AND tool_name NOT IN ({exec_in})) AS other_n \
+            FROM tool_calls INDEXED BY idx_tools_usage \
+            WHERE tool_name != '_tool_result' AND timestamp >= ? \
+            GROUP BY message_uuid \
+         ) t ON t.message_uuid = m.uuid \
+         WHERE m.type='assistant' AND m.is_sidechain = 0 {rng}{prov}"
     );
 
-    // Param order: PLAN_TOOLS, EXECUTE_TOOLS, PLAN_TOOLS, EXECUTE_TOOLS, then range args.
+    // Param order: PLAN_TOOLS, EXECUTE_TOOLS, PLAN_TOOLS, EXECUTE_TOOLS, tools_since, then range args.
     let mut params: Vec<&dyn rusqlite::ToSql> = Vec::new();
     for s in PLAN_TOOLS {
         params.push(s);
@@ -628,9 +632,8 @@ pub fn phase_split<P: AsRef<Path>>(
     for s in EXECUTE_TOOLS {
         params.push(s);
     }
-    let arg_refs: Vec<&dyn rusqlite::ToSql> =
-        args.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-    params.extend(arg_refs);
+    params.push(&tools_since);
+    params.extend(args.iter().map(|s| s as &dyn rusqlite::ToSql));
 
     let c = open_ro(db)?;
     let mut stmt = c.prepare(&sql)?;
@@ -683,14 +686,10 @@ pub fn expensive_prompts<P: AsRef<Path>>(
     q: Option<&str>,
     provider: Option<&str>,
 ) -> rusqlite::Result<Vec<ExpensivePromptRow>> {
-    // Newest-first walks the timestamp index and stops at LIMIT. SQLite
-    // 3.53 otherwise reaches `u` through a skip-scan and sorts every
-    // prompt (~0.4s instead of <1ms on a 1M-message history), and the
-    // widget asks for the 5 latest on every scan.
-    let (order, u_index) = if sort == "recent" {
-        ("u.timestamp DESC", "INDEXED BY idx_messages_timestamp")
+    let order = if sort == "recent" {
+        "u.timestamp DESC"
     } else {
-        ("billable_tokens DESC", "")
+        "billable_tokens DESC"
     };
     let (rng, mut args) = range_clause(since, until, "u.timestamp");
     // Filter on the assistant turn's provider — that's where the cost
@@ -709,32 +708,44 @@ pub fn expensive_prompts<P: AsRef<Path>>(
     // same session and sidechain. The earlier `a.parent_uuid = u.uuid` join
     // is unreliable because streaming-snapshot dedup evicts uuids that later
     // messages still reference (see CLAUDE.md note on dedup keys).
+    //
+    // Ranking runs on indexes alone; prompt text is read for the LIMIT
+    // winners only. Both indexes are named and the join order fixed (CROSS
+    // JOIN): left alone the planner starts from every assistant turn (75 s
+    // for 30 days on a 2M-message history).
     let sql = format!(
-        "SELECT u.uuid AS user_uuid, u.session_id, u.project_slug, u.timestamp, \
+        "WITH top AS ( \
+           SELECT u.rowid AS u_id, a.rowid AS a_id, \
+                  COALESCE(a.input_tokens,0)+COALESCE(a.output_tokens,0) \
+                    +COALESCE(a.cache_create_5m_tokens,0)+COALESCE(a.cache_create_1h_tokens,0) AS billable_tokens \
+             FROM messages u INDEXED BY idx_messages_prompts \
+            CROSS JOIN messages a INDEXED BY idx_messages_usage \
+               ON a.session_id = u.session_id \
+              AND a.type = 'assistant' \
+              AND a.is_sidechain = u.is_sidechain \
+              AND a.timestamp = ( \
+                    SELECT MIN(a2.timestamp) FROM messages a2 \
+                     WHERE a2.session_id = u.session_id \
+                       AND a2.type = 'assistant' \
+                       AND a2.is_sidechain = u.is_sidechain \
+                       AND a2.timestamp > u.timestamp \
+                  ) \
+            WHERE u.type='user' AND u.prompt_text IS NOT NULL {rng} {fts_clause}{prov} \
+            ORDER BY {order} \
+            LIMIT {limit}) \
+         SELECT u.uuid AS user_uuid, u.session_id, u.project_slug, u.timestamp, \
                 u.prompt_text, u.prompt_chars, \
                 a.uuid AS assistant_uuid, a.model, \
-                COALESCE(a.input_tokens,0)+COALESCE(a.output_tokens,0) \
-                  +COALESCE(a.cache_create_5m_tokens,0)+COALESCE(a.cache_create_1h_tokens,0) AS billable_tokens, \
+                top.billable_tokens, \
                 COALESCE(a.input_tokens,0) AS input_tokens, \
                 COALESCE(a.output_tokens,0) AS output_tokens, \
                 COALESCE(a.cache_create_5m_tokens,0) AS cache_create_5m_tokens, \
                 COALESCE(a.cache_create_1h_tokens,0) AS cache_create_1h_tokens, \
                 COALESCE(a.cache_read_tokens,0) AS cache_read_tokens \
-           FROM messages u {u_index} \
-           JOIN messages a \
-             ON a.session_id = u.session_id \
-            AND a.type = 'assistant' \
-            AND a.is_sidechain = u.is_sidechain \
-            AND a.timestamp = ( \
-                  SELECT MIN(a2.timestamp) FROM messages a2 \
-                   WHERE a2.session_id = u.session_id \
-                     AND a2.type = 'assistant' \
-                     AND a2.is_sidechain = u.is_sidechain \
-                     AND a2.timestamp > u.timestamp \
-                ) \
-          WHERE u.type='user' AND u.prompt_text IS NOT NULL {rng} {fts_clause}{prov} \
-          ORDER BY {order} \
-          LIMIT {limit}"
+           FROM top \
+           JOIN messages u ON u.rowid = top.u_id \
+           JOIN messages a ON a.rowid = top.a_id \
+          ORDER BY {order}"
     );
     let c = open_ro(db)?;
     let mut stmt = c.prepare(&sql)?;
@@ -781,7 +792,7 @@ pub fn skill_breakdown<P: AsRef<Path>>(
                 COUNT(*) AS invocations, \
                 COUNT(DISTINCT session_id) AS sessions, \
                 MAX(timestamp) AS last_used \
-         FROM tool_calls \
+         FROM tool_calls INDEXED BY idx_tools_usage \
          WHERE tool_name = 'Skill' AND target IS NOT NULL AND target != '' {rng}{prov} \
          GROUP BY target \
          ORDER BY invocations DESC"

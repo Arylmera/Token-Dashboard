@@ -7,6 +7,8 @@
 //!   a partial line mid-flush is retried on the next scan.
 //! - `INSERT OR REPLACE` on `messages` by `uuid`; `tool_calls` cleared by
 //!   `message_uuid` before reinsert so rescans are idempotent.
+//! - A file is ingested in transactions of [`BATCH_ROWS`] records, each
+//!   committing its rows together with the offset they reach.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -14,9 +16,16 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{named_params, Connection};
+use rusqlite::{named_params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value;
 use walkdir::WalkDir;
+
+use crate::record::{cache_create_int, extract_results, extract_tools, prompt_text, usage_int};
+
+/// Records per transaction. One commit per statement capped catch-up at ~330
+/// records/s and grew the WAL to gigabytes; one per file would hold the write
+/// lock for seconds on a 300 MB transcript, stalling settings writes.
+const BATCH_ROWS: u64 = 2_000;
 
 const INSERT_MSG: &str = r#"
 INSERT OR REPLACE INTO messages (
@@ -39,6 +48,8 @@ INSERT INTO tool_calls (
   :message_uuid, :session_id, :project_slug, :tool_name, :target, :use_id, :result_tokens, :is_error, :timestamp
 )
 "#;
+
+const DELETE_TOOLS: &str = "DELETE FROM tool_calls WHERE message_uuid=?";
 
 #[derive(Debug, Clone, Default)]
 pub struct ScanStats {
@@ -63,196 +74,8 @@ struct FileScan {
     days: BTreeSet<String>,
     min_ts: Option<String>,
     max_ts: Option<String>,
-}
-
-fn target_field(name: &str) -> Option<&'static str> {
-    match name {
-        "Read" | "Edit" | "Write" => Some("file_path"),
-        "Glob" | "Grep" => Some("pattern"),
-        "Bash" => Some("command"),
-        "WebFetch" => Some("url"),
-        "WebSearch" => Some("query"),
-        "Task" => Some("subagent_type"),
-        "Skill" => Some("skill"),
-        _ => None,
-    }
-}
-
-fn truncate_500(s: &str) -> String {
-    // Python `s[:500]` slices by Unicode chars (Python 3 strings). Match
-    // that, not byte-slice — emoji-heavy bash commands would diverge.
-    s.chars().take(500).collect()
-}
-
-fn target_for(name: &str, input: &Value) -> Option<String> {
-    let field = target_field(name)?;
-    let v = input.get(field)?.as_str()?;
-    Some(truncate_500(v))
-}
-
-fn usage_int(rec: &Value, key: &str) -> i64 {
-    rec.get("message")
-        .and_then(|m| m.get("usage"))
-        .and_then(|u| u.get(key))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-}
-
-fn cache_create_int(rec: &Value, key: &str) -> i64 {
-    rec.get("message")
-        .and_then(|m| m.get("usage"))
-        .and_then(|u| u.get("cache_creation"))
-        .and_then(|c| c.get(key))
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0)
-}
-
-fn char_count(s: &str) -> i64 {
-    // Python `len(str)` counts Unicode codepoints. Rust `s.len()` is bytes.
-    // Match Python so prompt_chars is comparable across the two scanners.
-    s.chars().count() as i64
-}
-
-fn prompt_text(rec: &Value) -> (Option<String>, Option<i64>) {
-    if rec.get("type").and_then(|t| t.as_str()) != Some("user") {
-        return (None, None);
-    }
-    let content = match rec.get("message").and_then(|m| m.get("content")) {
-        Some(c) => c,
-        None => return (None, None),
-    };
-    if let Some(s) = content.as_str() {
-        // Python: `return content, len(content)` — empty string yields ("", 0).
-        return (Some(s.to_string()), Some(char_count(s)));
-    }
-    if let Some(arr) = content.as_array() {
-        // Python:
-        //   parts = [b.get("text","") for b in content if b.type == "text"]
-        //   text  = "".join(parts) if parts else None
-        //   return text, (len(text) if text else None)
-        // i.e. (None, None) when no text blocks; ("", None) when blocks join
-        // to empty; (joined, len(joined)) otherwise. The `("", None)` case
-        // is reproduced by tracking `had_text_block` separately.
-        let mut had_text_block = false;
-        let mut joined = String::new();
-        for b in arr {
-            if b.get("type").and_then(|t| t.as_str()) == Some("text") {
-                had_text_block = true;
-                if let Some(t) = b.get("text").and_then(|v| v.as_str()) {
-                    joined.push_str(t);
-                }
-            }
-        }
-        if !had_text_block {
-            return (None, None);
-        }
-        let chars = if joined.is_empty() {
-            None
-        } else {
-            Some(char_count(&joined))
-        };
-        return (Some(joined), chars);
-    }
-    (None, None)
-}
-
-#[derive(Debug)]
-struct ToolRow {
-    tool_name: String,
-    target: Option<String>,
-    use_id: Option<String>,
-    result_tokens: Option<i64>,
-    is_error: i64,
-    timestamp: Option<String>,
-    message_uuid: String,
-    session_id: String,
-    project_slug: String,
-}
-
-/// `(tool_name, target, use_id, result_tokens, is_error)` — minimal carrier
-/// between the JSONL extraction step and the row-build step.
-type ToolTuple = (String, Option<String>, Option<String>, Option<i64>, i64);
-
-fn extract_tools(rec: &Value) -> Vec<ToolTuple> {
-    let mut out = Vec::new();
-    let arr = match rec
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_array())
-    {
-        Some(a) => a,
-        None => return out,
-    };
-    for block in arr {
-        if block.get("type").and_then(|t| t.as_str()) != Some("tool_use") {
-            continue;
-        }
-        let name = block
-            .get("name")
-            .and_then(|n| n.as_str())
-            .unwrap_or("unknown")
-            .to_string();
-        let empty = Value::Object(serde_json::Map::new());
-        let input = block.get("input").unwrap_or(&empty);
-        let target = target_for(&name, input);
-        let use_id = block.get("id").and_then(|v| v.as_str()).map(String::from);
-        out.push((name, target, use_id, None, 0));
-    }
-    out
-}
-
-fn extract_results(rec: &Value) -> Vec<ToolTuple> {
-    let mut out = Vec::new();
-    let arr = match rec
-        .get("message")
-        .and_then(|m| m.get("content"))
-        .and_then(|c| c.as_array())
-    {
-        Some(a) => a,
-        None => return out,
-    };
-    for block in arr {
-        if block.get("type").and_then(|t| t.as_str()) != Some("tool_result") {
-            continue;
-        }
-        let body = block.get("content");
-        let chars: i64 = match body {
-            Some(v) if v.is_string() => v.as_str().map(char_count).unwrap_or(0),
-            Some(v) if v.is_array() => v
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|p| {
-                    p.get("text")
-                        .and_then(|t| t.as_str())
-                        .map(char_count)
-                        .unwrap_or(0)
-                })
-                .sum(),
-            _ => 0,
-        };
-        let tu = block
-            .get("tool_use_id")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let is_error = if block
-            .get("is_error")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            1
-        } else {
-            0
-        };
-        out.push((
-            "_tool_result".to_string(),
-            tu.clone(),
-            tu,
-            Some(chars / 4),
-            is_error,
-        ));
-    }
-    out
+    /// Stopped at the row cap: the file has more to read past `end_offset`.
+    more: bool,
 }
 
 fn ingest_record(
@@ -364,68 +187,53 @@ fn ingest_record(
         evict_prior_snapshots(conn, &session_id, mid, &uuid)?;
     }
 
-    conn.execute(
-        INSERT_MSG,
-        named_params! {
-            ":uuid": uuid,
-            ":parent_uuid": parent_uuid,
-            ":session_id": session_id,
-            ":project_slug": project_slug,
-            ":cwd": cwd,
-            ":git_branch": git_branch,
-            ":cc_version": cc_version,
-            ":entrypoint": entrypoint,
-            ":type": r#type,
-            ":is_sidechain": is_sidechain,
-            ":agent_id": agent_id,
-            ":timestamp": timestamp,
-            ":model": model,
-            ":stop_reason": stop_reason,
-            ":prompt_id": prompt_id,
-            ":message_id": message_id,
-            ":input_tokens": input_tokens,
-            ":output_tokens": output_tokens,
-            ":cache_read_tokens": cache_read_tokens,
-            ":cache_create_5m_tokens": cache_create_5m_tokens,
-            ":cache_create_1h_tokens": cache_create_1h_tokens,
-            ":prompt_text": text,
-            ":prompt_chars": chars,
-            ":tool_calls_json": tool_calls_json,
-        },
-    )?;
+    // `prepare_cached` throughout: preparing the insert also compiles every
+    // trigger on `messages`, far more work than running it.
+    conn.prepare_cached(INSERT_MSG)?.execute(named_params! {
+        ":uuid": uuid,
+        ":parent_uuid": parent_uuid,
+        ":session_id": session_id,
+        ":project_slug": project_slug,
+        ":cwd": cwd,
+        ":git_branch": git_branch,
+        ":cc_version": cc_version,
+        ":entrypoint": entrypoint,
+        ":type": r#type,
+        ":is_sidechain": is_sidechain,
+        ":agent_id": agent_id,
+        ":timestamp": timestamp,
+        ":model": model,
+        ":stop_reason": stop_reason,
+        ":prompt_id": prompt_id,
+        ":message_id": message_id,
+        ":input_tokens": input_tokens,
+        ":output_tokens": output_tokens,
+        ":cache_read_tokens": cache_read_tokens,
+        ":cache_create_5m_tokens": cache_create_5m_tokens,
+        ":cache_create_1h_tokens": cache_create_1h_tokens,
+        ":prompt_text": text,
+        ":prompt_chars": chars,
+        ":tool_calls_json": tool_calls_json,
+    })?;
 
     // tool_calls has no natural unique key; clear any prior rows for this
     // uuid so full rescans stay idempotent instead of duplicating rows.
-    conn.execute("DELETE FROM tool_calls WHERE message_uuid=?", [&uuid])?;
+    conn.prepare_cached(DELETE_TOOLS)?.execute([&uuid])?;
 
-    let mut tool_count: u64 = 0;
+    let tool_count = tools.len() as u64;
+    let mut insert_tool = conn.prepare_cached(INSERT_TOOL)?;
     for (tool_name, target, use_id, result_tokens, is_error) in tools {
-        let row = ToolRow {
-            tool_name,
-            target,
-            use_id,
-            result_tokens,
-            is_error,
-            timestamp: Some(timestamp.clone()),
-            message_uuid: uuid.clone(),
-            session_id: session_id.clone(),
-            project_slug: project_slug.to_string(),
-        };
-        conn.execute(
-            INSERT_TOOL,
-            named_params! {
-                ":message_uuid": row.message_uuid,
-                ":session_id": row.session_id,
-                ":project_slug": row.project_slug,
-                ":tool_name": row.tool_name,
-                ":target": row.target,
-                ":use_id": row.use_id,
-                ":result_tokens": row.result_tokens,
-                ":is_error": row.is_error,
-                ":timestamp": row.timestamp,
-            },
-        )?;
-        tool_count += 1;
+        insert_tool.execute(named_params! {
+            ":message_uuid": uuid,
+            ":session_id": session_id,
+            ":project_slug": project_slug,
+            ":tool_name": tool_name,
+            ":target": target,
+            ":use_id": use_id,
+            ":result_tokens": result_tokens,
+            ":is_error": is_error,
+            ":timestamp": timestamp,
+        })?;
     }
 
     Ok(Some(IngestSummary {
@@ -454,21 +262,19 @@ fn evict_prior_snapshots(
     message_id: &str,
     keep_uuid: &str,
 ) -> rusqlite::Result<()> {
-    let mut stmt =
-        conn.prepare("SELECT uuid FROM messages WHERE session_id=? AND message_id=? AND uuid!=?")?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT uuid FROM messages WHERE session_id=? AND message_id=? AND uuid!=?",
+    )?;
     let uuids: Vec<String> = stmt
         .query_map([session_id, message_id, keep_uuid], |r| {
             r.get::<_, String>(0)
         })?
         .collect::<rusqlite::Result<_>>()?;
-    if uuids.is_empty() {
-        return Ok(());
+    for uuid in &uuids {
+        conn.prepare_cached(DELETE_TOOLS)?.execute([uuid])?;
+        conn.prepare_cached("DELETE FROM messages WHERE uuid=?")?
+            .execute([uuid])?;
     }
-    let placeholders = vec!["?"; uuids.len()].join(",");
-    let del_tools = format!("DELETE FROM tool_calls WHERE message_uuid IN ({placeholders})");
-    let del_msgs = format!("DELETE FROM messages WHERE uuid IN ({placeholders})");
-    conn.execute(&del_tools, rusqlite::params_from_iter(uuids.iter()))?;
-    conn.execute(&del_msgs, rusqlite::params_from_iter(uuids.iter()))?;
     Ok(())
 }
 
@@ -484,6 +290,17 @@ pub fn scan_file(
     conn: &Connection,
     start_byte: u64,
 ) -> rusqlite::Result<FileScanPublic> {
+    scan_chunk(path, project_slug, conn, start_byte, u64::MAX).map(Into::into)
+}
+
+/// [`scan_file`], stopping after `max_rows` ingested records with `more` set.
+fn scan_chunk(
+    path: &Path,
+    project_slug: &str,
+    conn: &Connection,
+    start_byte: u64,
+    max_rows: u64,
+) -> rusqlite::Result<FileScan> {
     let mut sub = FileScan {
         end_offset: start_byte,
         ..Default::default()
@@ -491,7 +308,7 @@ pub fn scan_file(
 
     let f = match File::open(path) {
         Ok(f) => f,
-        Err(_) => return Ok(sub.into()),
+        Err(_) => return Ok(sub),
     };
     let mut reader = BufReader::new(f);
     if start_byte > 0 {
@@ -500,6 +317,10 @@ pub fn scan_file(
     let mut pos = start_byte;
     let mut buf = Vec::new();
     loop {
+        if sub.messages >= max_rows {
+            sub.more = true;
+            break;
+        }
         buf.clear();
         let n = reader.read_until(b'\n', &mut buf).map_err(io_err)?;
         if n == 0 {
@@ -556,7 +377,7 @@ pub fn scan_file(
         sub.end_offset = line_end;
         pos = line_end;
     }
-    Ok(sub.into())
+    Ok(sub)
 }
 
 fn io_err(e: std::io::Error) -> rusqlite::Error {
@@ -603,14 +424,20 @@ pub(crate) fn now_secs_f64() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn mtime_f64(path: &Path) -> Option<f64> {
+/// `(mtime, size)` from one stat call: a full walk makes one per transcript.
+fn file_stamp(path: &Path) -> Option<(f64, u64)> {
     let m = std::fs::metadata(path).ok()?;
-    let mt = m.modified().ok()?;
-    mt.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs_f64())
+    let mtime = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some((mtime.as_secs_f64(), m.len()))
 }
 
-fn file_size(path: &Path) -> Option<u64> {
-    std::fs::metadata(path).ok().map(|m| m.len())
+/// Connection tuned for bulk ingest. The indexes on `messages` are keyed by
+/// random ids, so every checkpoint rewrites pages from all over the file and
+/// fsyncs; SQLite's default of one per 4 MB of WAL dominated a catch-up.
+fn open_writer(db: &Path) -> rusqlite::Result<Connection> {
+    let conn = crate::db::open(db)?;
+    conn.execute_batch("PRAGMA wal_autocheckpoint=16384; PRAGMA cache_size=-262144;")?;
+    Ok(conn)
 }
 
 pub fn scan_dir<P: AsRef<Path>, Q: AsRef<Path>>(
@@ -622,7 +449,7 @@ pub fn scan_dir<P: AsRef<Path>, Q: AsRef<Path>>(
     if !root.is_dir() {
         return Ok(totals.finalize());
     }
-    let conn = crate::db::open(db_path.as_ref())?;
+    let conn = open_writer(db_path.as_ref())?;
     for entry in WalkDir::new(&root)
         .into_iter()
         .filter_map(|e| e.ok())
@@ -648,7 +475,7 @@ pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
     // /private/var/... for /var/...). Map those back under `root` so the
     // `files` key matches what the full walk stores.
     let canon_root = root.canonicalize().ok();
-    let conn = crate::db::open(db_path.as_ref())?;
+    let conn = open_writer(db_path.as_ref())?;
     let mut totals = TotalsAcc::default();
     for path in paths {
         let path = if path.starts_with(root) {
@@ -672,78 +499,57 @@ fn scan_one(
     path: &Path,
     totals: &mut TotalsAcc,
 ) -> rusqlite::Result<()> {
-    let mtime = match mtime_f64(path) {
-        Some(m) => m,
-        None => return Ok(()),
-    };
-    let size = match file_size(path) {
-        Some(s) => s,
-        None => return Ok(()),
+    let Some((mtime, size)) = file_stamp(path) else {
+        return Ok(());
     };
 
     let path_s = path.to_string_lossy().into_owned();
-    let row: Option<(f64, i64)> = conn
-        .query_row(
-            "SELECT mtime, bytes_read FROM files WHERE path=?",
-            [&path_s],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .ok();
+    let read: Option<i64> = conn
+        .prepare_cached("SELECT bytes_read FROM files WHERE path=?")?
+        .query_row([&path_s], |r| r.get(0))
+        .optional()?;
 
-    let mut offset: u64 = 0;
-    if let Some((m, b)) = row {
-        // SAFETY: mtime equality and size==bytes_read implies fully
-        // ingested, identical file → skip.
-        if m == mtime && (b as u64) == size {
-            return Ok(());
-        }
-        if size > b as u64 {
-            offset = b as u64;
-        }
-    }
+    // Transcripts are append-only, so the size alone says whether there is
+    // anything new. The mtime doesn't: backup and sync tools rewrite it in
+    // bulk, and trusting it replayed gigabytes of ingested history.
+    let mut offset = match read {
+        Some(b) if b as u64 == size => return Ok(()),
+        Some(b) if size > b as u64 => b as u64,
+        // Never seen, or shorter than what was read: start over.
+        _ => 0,
+    };
 
     let slug = match project_slug(path, root) {
         Some(s) => s,
         None => return Ok(()),
     };
-    let sub = scan_file(path, &slug, conn, offset)?;
-
-    // Persist the byte offset of the last fully-parsed line (not
-    // st_size) so a partial line mid-flush is retried on the next
-    // scan instead of being skipped over.
-    conn.execute(
-        "INSERT OR REPLACE INTO files (path, mtime, bytes_read, scanned_at) VALUES (?, ?, ?, ?)",
-        rusqlite::params![path_s, mtime, sub.end_offset as i64, now_secs_f64()],
-    )?;
-
-    totals.messages += sub.messages;
-    totals.tools += sub.tools;
     totals.files += 1;
-
-    // Only mark this project as changed if the file produced new rows.
-    if !sub.sessions.is_empty() {
-        for s in sub.sessions {
-            totals.sessions.insert(s);
-        }
-        totals.projects.insert(slug);
-        for d in sub.days {
-            totals.days.insert(d);
-        }
-        for m in sub.models {
-            totals.models.insert(m);
-        }
-        if let Some(t) = sub.min_ts {
-            if totals.min_ts.as_deref().is_none_or(|m| t.as_str() < m) {
-                totals.min_ts = Some(t);
-            }
-        }
-        if let Some(t) = sub.max_ts {
-            if totals.max_ts.as_deref().is_none_or(|m| t.as_str() > m) {
-                totals.max_ts = Some(t);
-            }
+    loop {
+        // Immediate: a deferred transaction that reads first and then writes
+        // fails with SQLITE_BUSY at once instead of waiting busy_timeout.
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let sub = scan_chunk(path, &slug, &tx, offset, BATCH_ROWS)?;
+        // Persist the byte offset of the last fully-parsed line (not
+        // st_size) so a partial line mid-flush is retried on the next
+        // scan instead of being skipped over.
+        tx.prepare_cached(
+            "INSERT OR REPLACE INTO files (path, mtime, bytes_read, scanned_at) \
+             VALUES (?, ?, ?, ?)",
+        )?
+        .execute(rusqlite::params![
+            path_s,
+            mtime,
+            sub.end_offset as i64,
+            now_secs_f64()
+        ])?;
+        tx.commit()?;
+        offset = sub.end_offset;
+        let more = sub.more;
+        totals.absorb(sub, &slug);
+        if !more {
+            return Ok(());
         }
     }
-    Ok(())
 }
 
 fn finish(conn: &Connection, totals: TotalsAcc) -> rusqlite::Result<ScanStats> {
@@ -788,6 +594,23 @@ struct TotalsAcc {
 }
 
 impl TotalsAcc {
+    fn absorb(&mut self, sub: FileScan, slug: &str) {
+        self.messages += sub.messages;
+        self.tools += sub.tools;
+        // Only mark this project as changed if the file produced new rows.
+        if sub.sessions.is_empty() {
+            return;
+        }
+        self.projects.insert(slug.to_string());
+        self.sessions.extend(sub.sessions);
+        self.days.extend(sub.days);
+        self.models.extend(sub.models);
+        // `None` sorts below every `Some`, so max works as is and min needs
+        // the empty side dropped.
+        self.min_ts = [self.min_ts.take(), sub.min_ts].into_iter().flatten().min();
+        self.max_ts = self.max_ts.take().max(sub.max_ts);
+    }
+
     fn finalize(self) -> ScanStats {
         ScanStats {
             messages: self.messages,

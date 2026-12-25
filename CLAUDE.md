@@ -43,13 +43,14 @@ docs/                     plan, design, roadmap, inspiration.
 
 ## Data source
 
-Claude Code writes one JSONL file per session to `~/.claude/projects/<project-slug>/<session-id>.jsonl`. Each line is a message record; usage fields live at `message.usage` and model identifier at `message.model`. The scanner (`crates/token-dashboard-core/src/scanner.rs`) is incremental — it tracks each file's mtime and byte offset in the `files` table and only reads new bytes on subsequent scans.
+Claude Code writes one JSONL file per session to `~/.claude/projects/<project-slug>/<session-id>.jsonl`. Each line is a message record; usage fields live at `message.usage` and model identifier at `message.model`. The scanner (`crates/token-dashboard-core/src/scanner.rs`) is incremental — it tracks each file's byte offset in the `files` table and only reads new bytes on subsequent scans. A file whose size equals its offset is skipped whatever its mtime (transcripts are append-only; backup and sync tools touch mtimes in bulk). Rows and offset commit together, in batches of `BATCH_ROWS`.
 
 ## Conventions
 
 - **Fully local.** No telemetry, no remote calls for user data. Tests run offline. **Exception:** the user-initiated `POST /api/limits/sync` route makes one Anthropic API call with the user's saved key to read rate-limit headers; this is opt-in, never automatic, and disabled until the user saves a key in Settings.
 - **rusqlite parameter binding always.** Any `format!()` in a SQL statement must interpolate only internal, caller-controlled values (column names, placeholder lists). User-reachable values go through `?` via `params!` or `params_from_iter`.
 - **Streaming-snapshot dedup.** When adding scanner logic that joins the `messages` table, remember `(session_id, message_id)` is the dedup key, not `uuid`. See `scanner::evict_prior_snapshots` and the migration note in `db::migrate_add_message_id`.
+- **Launch queries stay on covering indexes.** `messages` rows are wide and the DB reaches several GB, so a windowed report that fetches them takes tens of seconds when the OS cache is cold (warm timings hide it). Aggregate over `usage_hourly`, or over `idx_messages_usage` / `idx_tools_usage` via `INDEXED BY`; extend the index when a report needs another column. A new index can also divert a query that names none (the prompts report went from 0.3 s to 75 s): re-time every report after adding one. In the frontend registry (`api-client.js`), only cheap endpoints may carry `first: true`: they gate the first paint.
 - **Small files with clear responsibilities.** If a file grows past ~600 lines or accretes three distinct concerns, split it.
 
 ## Tauri build prereqs

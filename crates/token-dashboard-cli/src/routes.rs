@@ -684,13 +684,9 @@ pub(crate) async fn model_efficiency_handler(
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let path = s.db_path.clone();
     let pricing = s.pricing.clone();
-    blocking(
-        move || -> rusqlite::Result<Vec<token_dashboard_core::model_efficiency::ModelRow>> {
-            let conn = rusqlite::Connection::open(path.as_ref())?;
-            conn.busy_timeout(std::time::Duration::from_secs(30))?;
-            token_dashboard_core::model_efficiency::leaderboard_with_pricing(&conn, days, &pricing)
-        },
-    )
+    blocking(move || {
+        token_dashboard_core::model_efficiency::leaderboard_db(path.as_ref(), days, &pricing)
+    })
     .await
 }
 

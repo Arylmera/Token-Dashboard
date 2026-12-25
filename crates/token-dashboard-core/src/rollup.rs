@@ -80,6 +80,11 @@ fn add(r: &str) -> String {
 /// Statements removing `old` from its bucket. `last_ts` / `first_ts` are
 /// recomputed from the bucket's remaining rows only when the removed row
 /// held the max / min.
+///
+/// Snapshot eviction hits that case on nearly every streamed response, so the
+/// recompute must not read the whole session: naming both `is_sidechain`
+/// values and the hour as a range lets `idx_messages_thread` seek straight to
+/// the bucket's rows ('~' sorts after every timestamp character).
 fn sub(r: &str) -> String {
     let upd: Vec<String> = COLS
         .iter()
@@ -101,6 +106,9 @@ fn recompute(r: &str, col: &str, agg: &str) -> String {
         "UPDATE usage_hourly SET {col} = (\
            SELECT {agg}(timestamp) FROM messages \
            WHERE session_id = {r}.session_id AND type = {r}.type \
+             AND is_sidechain IN (0, 1) \
+             AND timestamp >= substr({r}.timestamp, 1, 13) \
+             AND timestamp < substr({r}.timestamp, 1, 13) || '~' \
              AND substr(timestamp, 1, 13) = substr({r}.timestamp, 1, 13) \
              AND project_slug = {r}.project_slug AND IFNULL(model, '') = IFNULL({r}.model, '') \
              AND provider = {r}.provider) \
@@ -109,14 +117,41 @@ fn recompute(r: &str, col: &str, agg: &str) -> String {
     )
 }
 
-fn triggers() -> String {
-    format!(
-        "CREATE TRIGGER IF NOT EXISTS usage_hourly_ai AFTER INSERT ON messages BEGIN {ins} END;\
-         CREATE TRIGGER IF NOT EXISTS usage_hourly_ad AFTER DELETE ON messages BEGIN {del} END;\
-         CREATE TRIGGER IF NOT EXISTS usage_hourly_au AFTER UPDATE ON messages BEGIN {del} {ins} END;",
-        ins = add("new"),
-        del = sub("old"),
-    )
+/// `(name, CREATE statement)` of each trigger, spelled the way
+/// `sqlite_master.sql` stores it so the two can be compared.
+fn triggers() -> [(&'static str, String); 3] {
+    let (ins, del) = (add("new"), sub("old"));
+    let make = |name, event: &str, body: String| {
+        let sql = format!("CREATE TRIGGER {name} AFTER {event} ON messages BEGIN {body} END");
+        (name, sql)
+    };
+    [
+        make("usage_hourly_ai", "INSERT", ins.clone()),
+        make("usage_hourly_ad", "DELETE", del.clone()),
+        make("usage_hourly_au", "UPDATE", format!("{del} {ins}")),
+    ]
+}
+
+/// Drop and recreate the triggers. Must run inside a transaction.
+fn replace_triggers() -> String {
+    triggers()
+        .iter()
+        .map(|(name, sql)| format!("DROP TRIGGER IF EXISTS {name};{sql};"))
+        .collect()
+}
+
+/// Whether the stored triggers are the ones this version would create.
+/// `CREATE TRIGGER IF NOT EXISTS` alone would keep an older body forever.
+fn triggers_current(conn: &Connection) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='trigger' AND name=? AND sql=?)",
+    )?;
+    for (name, sql) in triggers() {
+        if !stmt.query_row([name, sql.as_str()], |r| r.get(0))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The rollup as found at startup can be trusted: current schema, and one
@@ -145,15 +180,14 @@ fn healthy(conn: &Connection) -> rusqlite::Result<bool> {
 /// the same transaction as the trigger creation so no write slips between.
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if healthy(conn)? {
-        // Triggers are IF NOT EXISTS: cheap to re-assert every start.
-        return conn.execute_batch(&triggers());
+        if !triggers_current(conn)? {
+            conn.execute_batch(&format!("BEGIN IMMEDIATE;{}COMMIT;", replace_triggers()))?;
+        }
+        return Ok(());
     }
     let sums: Vec<String> = COLS.iter().map(|c| format!("SUM({c})")).collect();
     conn.execute_batch(&format!(
         "BEGIN IMMEDIATE;\
-         DROP TRIGGER IF EXISTS usage_hourly_ai;\
-         DROP TRIGGER IF EXISTS usage_hourly_ad;\
-         DROP TRIGGER IF EXISTS usage_hourly_au;\
          DROP TABLE IF EXISTS usage_hourly;\
          {TABLE}\
          INSERT INTO usage_hourly \
@@ -163,7 +197,7 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
          {trg}\
          COMMIT;",
         sums = sums.join(", "),
-        trg = triggers(),
+        trg = replace_triggers(),
     ))
 }
 

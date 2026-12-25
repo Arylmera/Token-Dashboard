@@ -41,6 +41,15 @@ pub fn leaderboard(conn: &Connection, days: u32) -> rusqlite::Result<Vec<ModelRo
     leaderboard_with_pricing(conn, days, &Pricing::embedded())
 }
 
+/// Path-based wrapper used by the HTTP handler.
+pub fn leaderboard_db<P: AsRef<std::path::Path>>(
+    db: P,
+    days: u32,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<ModelRow>> {
+    leaderboard_with_pricing(&*crate::queries::open_ro(db)?, days, pricing)
+}
+
 /// Same as [`leaderboard`] but with a caller-supplied pricing table so
 /// tests can pin rates and downstream callers can layer overrides.
 pub fn leaderboard_with_pricing(
@@ -55,12 +64,13 @@ pub fn leaderboard_with_pricing(
     )?;
 
     // Per-model accepted-edit counts. `tool_calls` doesn't carry the
-    // assistant message's model, so we join back through `messages`.
+    // assistant message's model, so we join back through `messages`. A tool
+    // call is never older than its message, so the window bounds both sides.
     let mut stmt = conn.prepare(
         "SELECT m.model, COUNT(*) AS edits \
-         FROM messages m \
-         JOIN tool_calls tc ON tc.message_uuid = m.uuid \
-         WHERE m.type = 'assistant' AND m.timestamp >= ?1 \
+         FROM tool_calls tc INDEXED BY idx_tools_usage \
+         CROSS JOIN messages m INDEXED BY idx_messages_parent ON m.uuid = tc.message_uuid \
+         WHERE m.type = 'assistant' AND m.timestamp >= ?1 AND tc.timestamp >= ?1 \
            AND tc.is_error = 0 \
            AND tc.tool_name IN ('Edit','Write','NotebookEdit') \
          GROUP BY m.model",
@@ -85,7 +95,7 @@ pub fn leaderboard_with_pricing(
                 COALESCE(SUM(cache_read_tokens), 0)      AS cr, \
                 COALESCE(SUM(cache_create_5m_tokens), 0) AS c5, \
                 COALESCE(SUM(cache_create_1h_tokens), 0) AS c1 \
-         FROM messages \
+         FROM messages INDEXED BY idx_messages_usage \
          WHERE type = 'assistant' AND timestamp >= ?1 \
          GROUP BY model",
     )?;
