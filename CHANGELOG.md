@@ -64,6 +64,8 @@ human-curated highlights.
 - A pull from another machine that answers with something unreadable, or that
   cannot be stored, shows its error in Settings.
 - A failed database export removes its temporary copy.
+- An answer that another machine was still writing during a pull is counted
+  once after the next pull. Its first part stayed and was added to the total.
 
 ## [5.1.14] - 2026-12-25
 

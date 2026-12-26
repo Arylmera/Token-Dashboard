@@ -9,18 +9,21 @@
 //!   parsed from the host's JSON) and `INSERT OR IGNORE`s its rows into
 //!   the local DB. Dedup keys on `messages.uuid` and `(message_uuid,
 //!   tool_name, target, use_id, timestamp)` for tool_calls so re-pulling
-//!   never duplicates.
+//!   never duplicates. Of the lines of one answer, `(session_id,
+//!   message_id)`, only the last is kept, as in the scanner.
 //!
 //! Privacy: snapshots do NOT include `prompt_text`. Users on shared
 //! machines can opt-in to richer payloads later; for now the wire format
 //! sticks to numerics + identifiers.
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::queries::open_ro;
+use crate::scanner::evict_prior_snapshots;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SnapshotMessage {
@@ -156,6 +159,8 @@ pub fn merge<P: AsRef<Path>>(db: P, snap: &Snapshot) -> rusqlite::Result<MergeSt
     let mut conn = rusqlite::Connection::open(db.as_ref())?;
     let tx = conn.transaction()?;
     let mut stats = MergeStats::default();
+    // Lines of an answer that a later line has replaced here → that line.
+    let mut replaced: HashMap<&str, String> = HashMap::new();
 
     {
         let mut msg_stmt = tx.prepare(
@@ -167,6 +172,25 @@ pub fn merge<P: AsRef<Path>>(db: P, snap: &Snapshot) -> rusqlite::Result<MergeSt
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         )?;
         for m in &snap.messages {
+            // An answer is counted once: its last line wins, as in the scanner.
+            if let Some(mid) = m.message_id.as_deref() {
+                let newer = tx
+                    .prepare_cached(
+                        "SELECT uuid FROM messages \
+                         WHERE session_id = ?1 AND message_id = ?2 AND uuid != ?3 \
+                           AND (timestamp, output_tokens) >= (?4, ?5) \
+                         ORDER BY timestamp DESC, output_tokens DESC LIMIT 1",
+                    )?
+                    .query_row(
+                        params![m.session_id, mid, m.uuid, m.timestamp, m.output_tokens],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(kept) = newer {
+                    replaced.insert(&m.uuid, kept);
+                    continue;
+                }
+            }
             let inserted = msg_stmt.execute(params![
                 m.uuid,
                 m.session_id,
@@ -187,6 +211,9 @@ pub fn merge<P: AsRef<Path>>(db: P, snap: &Snapshot) -> rusqlite::Result<MergeSt
                 m.provider,
             ])?;
             stats.messages_inserted += inserted;
+            if let (1, Some(mid)) = (inserted, m.message_id.as_deref()) {
+                evict_prior_snapshots(&tx, &m.session_id, mid, &m.uuid)?;
+            }
             if stats
                 .latest_ts
                 .as_deref()
@@ -210,8 +237,11 @@ pub fn merge<P: AsRef<Path>>(db: P, snap: &Snapshot) -> rusqlite::Result<MergeSt
              )",
         )?;
         for t in &snap.tool_calls {
+            let message_uuid = replaced
+                .get(t.message_uuid.as_str())
+                .unwrap_or(&t.message_uuid);
             let inserted = tc_stmt.execute(params![
-                t.message_uuid,
+                message_uuid,
                 t.session_id,
                 t.project_slug,
                 t.tool_name,
@@ -327,6 +357,51 @@ mod tests {
             )
             .unwrap();
         assert_eq!(count, 2);
+    }
+
+    /// Claude Code writes an answer in several lines. A host pulled between two
+    /// of them sends the first line, then the last one that replaced it.
+    #[test]
+    fn an_answer_pulled_in_two_states_counts_once() {
+        let line = |file: &NamedTempFile, uuid: &str, ts: &str, output: i64| {
+            let c = Connection::open(file.path()).unwrap();
+            c.execute(
+                "INSERT INTO messages (uuid, session_id, project_slug, message_id, type, \
+                  timestamp, output_tokens) VALUES (?1, 's', 'p', 'm1', 'assistant', ?2, ?3)",
+                params![uuid, ts, output],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, \
+                  use_id, timestamp) VALUES (?1, 's', 'p', 'Read', 'use1', '2026-05-22T10:00:00Z')",
+                [uuid],
+            )
+            .unwrap();
+        };
+        let (first, last) = (fresh(), fresh());
+        line(&first, "a", "2026-05-22T10:00:00Z", 1);
+        line(&last, "b", "2026-05-22T10:00:01Z", 50);
+        let first = build(first.path(), None).unwrap();
+        let last = build(last.path(), None).unwrap();
+
+        // The older state must not win either when it comes second.
+        for order in [[&first, &last], [&last, &first]] {
+            let viewer = fresh();
+            for snap in [order[0], order[1], order[0], order[1]] {
+                merge(viewer.path(), snap).unwrap();
+            }
+            let c = Connection::open(viewer.path()).unwrap();
+            let got: (i64, i64, i64, String) = c
+                .query_row(
+                    "SELECT COUNT(*), SUM(output_tokens), \
+                            (SELECT COUNT(*) FROM tool_calls), \
+                            (SELECT MIN(message_uuid) FROM tool_calls) FROM messages",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(got, (1, 50, 1, "b".into()));
+        }
     }
 
     /// Tool-calls dedup on the composite (message_uuid, tool_name,
