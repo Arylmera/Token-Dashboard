@@ -71,7 +71,9 @@ export const CockpitHud = () => {
       <div>SPEND <span className="val">{fmtCost(t.today || 0)}</span></div>
       <div>PAYLOAD <span className="val">{fmtTokens(t.todayTokens || 0)}</span></div>
       <div className="a-hud-tape">
-        <span className="blip" /> LINK <b className={link.stale ? "amb" : undefined}>{link.label.toUpperCase()}</b>
+        <span className="blip" /> LINK <b className={link.stale ? "amb" : undefined}>
+          {link.label === "just now" ? "STABLE" : link.label.toUpperCase()}
+        </b>
       </div>
     </div>
   );
