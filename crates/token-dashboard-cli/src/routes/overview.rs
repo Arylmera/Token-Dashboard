@@ -1,5 +1,7 @@
 //! Windowed totals: overview, projects, tools, verbosity and the plan/execute split.
 
+use std::collections::HashMap;
+
 use axum::{
     extract::{Query, State},
     response::Json,
@@ -8,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use token_dashboard_core::{
     cost_for,
     queries::{
-        model_breakdown, overview_totals, phase_split, project_summary, tool_token_breakdown,
-        OverviewTotals, ProjectRow, ToolRow,
+        model_breakdown, overview_totals, phase_split, project_model_usage, project_summary,
+        tool_token_breakdown, OverviewTotals, ProjectRow, ToolRow,
     },
     Usage,
 };
@@ -69,17 +71,36 @@ pub(crate) async fn overview(
     }))
 }
 
+#[derive(Serialize)]
+pub(crate) struct ProjectResponse {
+    #[serde(flatten)]
+    pub(crate) row: ProjectRow,
+    pub(crate) cost_usd: f64,
+}
+
 pub(crate) async fn projects(
     State(s): State<AppState>,
     Query(q): Query<RangeQs>,
-) -> Result<Json<Vec<ProjectRow>>, ApiError> {
+) -> Result<Json<Vec<ProjectResponse>>, ApiError> {
     let path = s.db_path.clone();
+    let pricing = s.prices().await?;
     blocking(move || {
-        project_summary(
-            path.as_ref(),
-            q.since.as_deref(),
-            q.until.as_deref(),
-            q.provider.as_deref(),
+        let db = path.as_ref();
+        let (since, until) = (q.since.as_deref(), q.until.as_deref());
+        let provider = q.provider.as_deref();
+        let mut costs: HashMap<String, f64> = HashMap::new();
+        for u in project_model_usage(db, since, until, provider)? {
+            let usd = cost_for(&u.model, &Usage::from(&u), &pricing).usd;
+            *costs.entry(u.project_slug).or_default() += usd.unwrap_or(0.0);
+        }
+        let rows = project_summary(db, since, until, provider)?;
+        Ok::<_, rusqlite::Error>(
+            rows.into_iter()
+                .map(|row| ProjectResponse {
+                    cost_usd: round4(costs.get(&row.project_slug).copied().unwrap_or(0.0)),
+                    row,
+                })
+                .collect(),
         )
     })
     .await

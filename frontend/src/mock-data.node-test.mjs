@@ -104,15 +104,24 @@ test("totals, today and week-on-week come from the overview windows", async () =
   assert.deepEqual(d.plan, { plan: "pro" });
 });
 
-test("daily and project costs split the range cost by billable tokens", async () => {
-  const d = (await boot()).data();
+test("daily and project costs are the priced ones, most expensive project first", async () => {
+  const d = (await boot({
+    "/api/daily": [
+      { day: "2026-04-13", input_tokens: 10, output_tokens: 20, cache_create_tokens: 30, cache_read_tokens: 7, cost_usd: 90 },
+      { day: "2026-04-14", input_tokens: 40, output_tokens: 50, cache_create_tokens: 90 },
+    ],
+    "/api/projects": [
+      { project_slug: "b", billable_tokens: 30, cost_usd: 20 },
+      { project_slug: "a", project_name: "Alpha", billable_tokens: 10, cost_usd: 60, sessions: 2, input_tokens: 1, output_tokens: 2, last_active: "2026-04-14T00:00:00Z" },
+    ],
+  })).data();
   assert.deepEqual(d.daily, [
-    { date: day("2026-04-13"), cost: 25, input: 10, output: 20, cacheRead: 7 },
-    { date: day("2026-04-14"), cost: 75, input: 40, output: 50, cacheRead: 0 },
+    { date: day("2026-04-13"), cost: 90, input: 10, output: 20, cacheRead: 7 },
+    { date: day("2026-04-14"), cost: 0, input: 40, output: 50, cacheRead: 0 },
   ]);
   assert.deepEqual(d.projects, [
-    { slug: "a", name: "Alpha", cost: 75, sessions: 2, tokens: 3, lastActive: "2026-04-14T00:00:00Z" },
-    { slug: "b", name: "b", cost: 25, sessions: 0, tokens: 0, lastActive: null },
+    { slug: "a", name: "Alpha", cost: 60, sessions: 2, tokens: 3, lastActive: "2026-04-14T00:00:00Z" },
+    { slug: "b", name: "b", cost: 20, sessions: 0, tokens: 0, lastActive: null },
   ]);
 });
 

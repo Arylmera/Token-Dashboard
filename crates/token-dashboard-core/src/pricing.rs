@@ -128,6 +128,7 @@ macro_rules! usage_from_rows {
 }
 
 usage_from_rows!(
+    crate::queries::ProjectModelUsage,
     crate::day::DayHourRow,
     crate::day::DayModelRow,
     crate::day::DayProjectRow,

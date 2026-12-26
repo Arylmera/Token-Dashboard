@@ -434,6 +434,54 @@ pub struct DailyModelRow {
     pub cache_create_1h_tokens: i64,
 }
 
+/// Token sums per project and model, to price each project.
+#[derive(Debug, Clone)]
+pub struct ProjectModelUsage {
+    pub project_slug: String,
+    pub model: String,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_create_5m_tokens: i64,
+    pub cache_create_1h_tokens: i64,
+}
+
+pub fn project_model_usage<P: AsRef<Path>>(
+    db: P,
+    since: Option<&str>,
+    until: Option<&str>,
+    provider: Option<&str>,
+) -> rusqlite::Result<Vec<ProjectModelUsage>> {
+    let (src, since, until) = Source::for_range(since, until);
+    let (rng, mut args) = range_clause(since, until, src.ts);
+    let (prov, prov_args) = provider_clause(provider);
+    args.extend(prov_args);
+    let sql = format!(
+        "SELECT project_slug, COALESCE({model}, '(unknown)'), \
+                COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), \
+                COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_create_5m_tokens),0), \
+                COALESCE(SUM(cache_create_1h_tokens),0) \
+         FROM {table} WHERE type = 'assistant' {rng}{prov} \
+         GROUP BY project_slug, {model} ORDER BY 1, 2",
+        model = src.model,
+        table = src.table,
+    );
+    let c = open_ro(db)?;
+    let mut stmt = c.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+        Ok(ProjectModelUsage {
+            project_slug: r.get(0)?,
+            model: r.get(1)?,
+            input_tokens: r.get(2)?,
+            output_tokens: r.get(3)?,
+            cache_read_tokens: r.get(4)?,
+            cache_create_5m_tokens: r.get(5)?,
+            cache_create_1h_tokens: r.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
 pub fn daily_model_breakdown<P: AsRef<Path>>(
     db: P,
     since: Option<&str>,

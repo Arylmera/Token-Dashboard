@@ -94,32 +94,22 @@ const buildTotals = (r, all, m30, w7, today, yday, range, plus, plusKey) => {
   };
 };
 
-const buildDaily = (daily, rangeCost) => {
-  const totalBillable = daily.reduce((a, d) =>
-    a + (d.input_tokens || 0) + (d.output_tokens || 0) + (d.cache_create_tokens || 0), 0) || 1;
-  return daily.map((d) => {
-    const b = (d.input_tokens || 0) + (d.output_tokens || 0) + (d.cache_create_tokens || 0);
-    return {
-      date: shortDate(d.day),
-      cost: rangeCost * (b / totalBillable),
-      input: d.input_tokens || 0,
-      output: d.output_tokens || 0,
-      cacheRead: d.cache_read_tokens || 0,
-    };
-  });
-};
+const buildDaily = (daily) => daily.map((d) => ({
+  date: shortDate(d.day),
+  cost: d.cost_usd || 0,
+  input: d.input_tokens || 0,
+  output: d.output_tokens || 0,
+  cacheRead: d.cache_read_tokens || 0,
+}));
 
-const buildProjects = (projects, rangeCost) => {
-  const allBillable = projects.reduce((a, x) => a + (x.billable_tokens || 0), 0) || 1;
-  return projects.map((p) => ({
-    slug: p.project_slug,
-    name: p.project_name || p.project_slug,
-    cost: rangeCost * ((p.billable_tokens || 0) / allBillable),
-    sessions: p.sessions || 0,
-    tokens: (p.input_tokens || 0) + (p.output_tokens || 0),
-    lastActive: p.last_active || null,
-  }));
-};
+const buildProjects = (projects) => projects.map((p) => ({
+  slug: p.project_slug,
+  name: p.project_name || p.project_slug,
+  cost: p.cost_usd || 0,
+  sessions: p.sessions || 0,
+  tokens: (p.input_tokens || 0) + (p.output_tokens || 0),
+  lastActive: p.last_active || null,
+})).sort((a, b) => b.cost - a.cost);
 
 const buildModels = (byModel) => {
   const totalBillable = byModel.reduce((a, m) => a + billable(m), 0) || 1;
@@ -350,9 +340,9 @@ export function buildMockData(c, { range, plusKey, loading }) {
   const hourly = buildHourly(c.hourlyRaw || []);
   return {
     totals,
-    daily:    buildDaily(c.daily || [], totals.range),
-    dailyPlus: buildDaily(c.dailyPlus || [], totals.plusCost || 0),
-    projects: buildProjects(c.projects || [], totals.range),
+    daily:    buildDaily(c.daily || []),
+    dailyPlus: buildDaily(c.dailyPlus || []),
+    projects: buildProjects(c.projects || []),
     models:   buildModels(c.byModel || []),
     modelEfficiency: Array.isArray(c.modelEfficiency) ? c.modelEfficiency : [],
     tools:    (c.tools || []).map((t) => ({ name: t.tool_name, calls: t.calls || 0, tokens: t.result_tokens || 0 })),

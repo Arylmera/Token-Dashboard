@@ -31,6 +31,9 @@ human-curated highlights.
   and tool-cost reports.
 - The right-size tip computes its savings from the price table, not from old
   fixed prices that made them about 3.5 times too high.
+- The Overview page shows the priced cost of each day and each project.
+  Before, it split the cost of the range by token count, which was wrong by up
+  to 63 % per project.
 
 ## [5.1.14] - 2026-12-25
 

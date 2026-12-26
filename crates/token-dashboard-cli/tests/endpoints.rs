@@ -964,6 +964,7 @@ async fn pricing_override_changes_every_cost() {
     let reports = [
         ("/api/overview", "/cost_usd"),
         ("/api/daily", "/1/cost_usd"),
+        ("/api/projects", "/0/cost_usd"),
         ("/api/by-model", "/0/cost_usd"),
         ("/api/hourly?hours=24", "/23/cost_usd"),
         ("/api/sessions", "/0/cost_usd"),

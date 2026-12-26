@@ -5,7 +5,7 @@ use rusqlite::{params, Connection};
 use token_dashboard_core::db::{init_db, open};
 use token_dashboard_core::queries::{
     daily_model_breakdown, daily_token_breakdown, model_breakdown, overview_totals,
-    project_summary, recent_sessions, session_model_usage,
+    project_model_usage, project_summary, recent_sessions, session_model_usage,
 };
 
 const FRESH: &str =
@@ -325,6 +325,9 @@ fn rollup_queries_match_raw_queries() {
             let a = project_summary(&db, s, u, prov).unwrap();
             let b = project_summary(&db, rs, ru, prov).unwrap();
             assert_eq!(format!("{a:?}"), format!("{b:?}"), "projects {ctx}");
+            let a = project_model_usage(&db, s, u, prov).unwrap();
+            let b = project_model_usage(&db, rs, ru, prov).unwrap();
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "project models {ctx}");
             let a = daily_token_breakdown(&db, s, u, prov).unwrap();
             let b = daily_token_breakdown(&db, rs, ru, prov).unwrap();
             assert_eq!(format!("{a:?}"), format!("{b:?}"), "daily {ctx}");
