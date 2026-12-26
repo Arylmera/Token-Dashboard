@@ -111,6 +111,7 @@ test("daily and project costs are the priced ones, most expensive project first"
       { day: "2026-04-14", input_tokens: 40, output_tokens: 50, cache_create_tokens: 90 },
     ],
     "/api/projects": [
+      // The range costs 100 dollars (see API), whatever all time costs.
       { project_slug: "b", billable_tokens: 30, cost_usd: 20 },
       { project_slug: "a", project_name: "Alpha", billable_tokens: 10, cost_usd: 60, sessions: 2, input_tokens: 1, output_tokens: 2, last_active: "2026-04-14T00:00:00Z" },
     ],
@@ -120,8 +121,8 @@ test("daily and project costs are the priced ones, most expensive project first"
     { date: day("2026-04-14"), cost: 0, input: 40, output: 50, cacheRead: 0 },
   ]);
   assert.deepEqual(d.projects, [
-    { slug: "a", name: "Alpha", cost: 60, sessions: 2, tokens: 3, lastActive: "2026-04-14T00:00:00Z" },
-    { slug: "b", name: "b", cost: 20, sessions: 0, tokens: 0, lastActive: null },
+    { slug: "a", name: "Alpha", cost: 60, share: 0.6, sessions: 2, tokens: 3, lastActive: "2026-04-14T00:00:00Z" },
+    { slug: "b", name: "b", cost: 20, share: 0.2, sessions: 0, tokens: 0, lastActive: null },
   ]);
 });
 

@@ -102,10 +102,11 @@ const buildDaily = (daily) => daily.map((d) => ({
   cacheRead: d.cache_read_tokens || 0,
 }));
 
-const buildProjects = (projects) => projects.map((p) => ({
+const buildProjects = (projects, rangeCost) => projects.map((p) => ({
   slug: p.project_slug,
   name: p.project_name || p.project_slug,
   cost: p.cost_usd || 0,
+  share: rangeCost > 0 ? (p.cost_usd || 0) / rangeCost : 0,
   sessions: p.sessions || 0,
   tokens: (p.input_tokens || 0) + (p.output_tokens || 0),
   lastActive: p.last_active || null,
@@ -342,7 +343,7 @@ export function buildMockData(c, { range, plusKey, loading }) {
     totals,
     daily:    buildDaily(c.daily || []),
     dailyPlus: buildDaily(c.dailyPlus || []),
-    projects: buildProjects(c.projects || []),
+    projects: buildProjects(c.projects || [], totals.range),
     models:   buildModels(c.byModel || []),
     modelEfficiency: Array.isArray(c.modelEfficiency) ? c.modelEfficiency : [],
     tools:    (c.tools || []).map((t) => ({ name: t.tool_name, calls: t.calls || 0, tokens: t.result_tokens || 0 })),

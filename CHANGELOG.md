@@ -34,6 +34,8 @@ human-curated highlights.
 - The Overview page shows the priced cost of each day and each project.
   Before, it split the cost of the range by token count, which was wrong by up
   to 63 % per project.
+- The share of each project divides by the cost of the same period, not by the
+  all-time cost.
 
 ## [5.1.14] - 2026-12-25
 

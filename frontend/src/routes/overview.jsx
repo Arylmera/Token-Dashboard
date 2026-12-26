@@ -134,7 +134,7 @@ export const Overview = ({ themeId, level = 1 }) => {
       {show("dailyCharts") && <DailyCharts totals={totals} />}
       {showProjectsRow && (
         <section className="a-card-row">
-          {show("projectsTable") && <ProjectsTable totals={totals} />}
+          {show("projectsTable") && <ProjectsTable />}
           {show("modelsCard") && <ModelsCard tc={tc} />}
           {show("modelLeaderboard") && <ModelLeaderboard />}
         </section>
