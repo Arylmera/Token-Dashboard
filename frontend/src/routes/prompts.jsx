@@ -170,7 +170,7 @@ export const Prompts = () => {
             {sorted.map((p) => (
               <React.Fragment key={p.id}>
                 <tr className="clickable" {...rowAction(() => setOpenId(openId === p.id ? null : p.id))}>
-                  <td style={{ maxWidth: 380, color: "var(--bone)" }}>
+                  <td style={{ maxWidth: 380, color: "var(--bone)", overflowWrap: "anywhere" }}>
                     <span style={{ marginRight: 6, color: "var(--gull)" }}>{openId === p.id ? "▾" : "▸"}</span>
                     {p.preview}
                   </td>
