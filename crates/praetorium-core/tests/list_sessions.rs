@@ -45,6 +45,10 @@ fn lists_title_location_and_order() {
     );
     write(&slug.join("bare.jsonl"), 20, &[r#"{"type":"summary"}"#]);
     write(&slug.join("empty.jsonl"), 40, &[]);
+    // A damaged line hides what follows it, not what came before.
+    let mut damaged = format!("{}\n", prompt("still read")).into_bytes();
+    damaged.extend(b"\xff\xfe\n{\"cwd\":\"C:/hidden\"}\n");
+    std::fs::write(slug.join("damaged.jsonl"), damaged).unwrap();
     write(&slug.join("notes.txt"), 1, &[&prompt("ignored")]);
     write(
         &slug.join("subagents").join("sub.jsonl"),
@@ -62,6 +66,7 @@ fn lists_title_location_and_order() {
         };
     let want = |fallback: &str| -> Vec<(String, String, String)> {
         [
+            ("damaged", "still read", fallback),
             ("early-cwd", "hello", "C:/early"),
             ("bare", "bare", fallback),
             ("late-cwd", &long[..80], "C:/late"),

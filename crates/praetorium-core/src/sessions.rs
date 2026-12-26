@@ -107,11 +107,6 @@ fn line_cwd(line: &str) -> Option<String> {
     Some(v.get("cwd")?.as_str()?.to_string())
 }
 
-/// First `"cwd"` string field found scanning transcript lines.
-pub fn first_cwd(raw: &str) -> Option<String> {
-    raw.lines().find_map(line_cwd)
-}
-
 /// Title (start of the first turn) and `cwd` of a transcript. Reads only until
 /// both are known: the listing covers every session ever recorded, which is
 /// gigabytes on a long history, and both sit in the first lines.
@@ -229,6 +224,10 @@ pub fn list_all_sessions() -> Result<Vec<SessionMeta>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn first_cwd(raw: &str) -> Option<String> {
+        raw.lines().find_map(line_cwd)
+    }
 
     #[test]
     fn first_cwd_reads_the_cwd_field_from_the_first_line_that_has_one() {
