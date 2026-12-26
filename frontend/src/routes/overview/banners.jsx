@@ -71,9 +71,10 @@ export const BudgetAlertBanner = () => {
 const BUDGET_LABEL = { daily: "today", weekly: "this week", monthly: "this month" };
 
 export const BudgetBanner = ({ budget }) => {
-  if (!budget) return null;
+  const windows = budget && budget.windows;
+  if (!windows) return null;
   const flagged = ["monthly", "weekly", "daily"]
-    .map((k) => ({ key: k, ...(budget[k] || {}) }))
+    .map((k) => ({ key: k, ...(windows[k] || {}) }))
     .filter((w) => w.cap_usd != null && (w.status === "warn" || w.status === "over"));
   if (flagged.length === 0) return null;
   return (
@@ -85,7 +86,7 @@ export const BudgetBanner = ({ budget }) => {
       <div className="a-budget-banner-list">
         {flagged.map((w) => {
           const tone = w.status === "over" ? "tone-bad" : "tone-warn";
-          const verb = w.status === "over" ? "over" : "trending over";
+          const verb = w.status === "over" ? "over" : w.projected_usd > w.cap_usd ? "trending over" : "close to the";
           return (
             <div key={w.key} className="a-budget-banner-row">
               <div className={`a-budget-banner-amt ${tone}`}>

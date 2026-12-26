@@ -108,7 +108,7 @@ const REG = [
   { key: "tips",          minAgeMs: SLOW_MS, trigger: "any",   url: () => "/api/tips", fallback: () => [] },
   { key: "planResp", first: true,      trigger: "static", url: () => "/api/plan",   fallback: () => ({ plan: "max" }) },
   { key: "limitsResp", widget: true, first: true,    trigger: "static", url: () => "/api/limits", fallback: () => null },
-  { key: "budgetResp", first: true,    trigger: "static", url: () => "/api/budget", fallback: () => null },
+  { key: "budgetResp", first: true,    trigger: "any", edited: true, url: () => "/api/budget", fallback: () => null },
   { key: "budgetAlerts",  trigger: "any",    url: () => "/api/budget-alerts", fallback: () => null },
   { key: "phaseResp",     trigger: "any",   url: ({ rangeSince, rangeUntil }) => withProvider(`/api/phase-split${rangeQuery(rangeSince, rangeUntil)}`), fallback: () => null },
   { key: "tagsResp",      trigger: "static", url: () => "/api/tags", fallback: () => [] },

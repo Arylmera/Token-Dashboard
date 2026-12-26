@@ -16,6 +16,8 @@ pub(crate) struct BudgetResponse {
     pub(crate) daily: Option<f64>,
     pub(crate) weekly: Option<f64>,
     pub(crate) monthly: Option<f64>,
+    /// Spend against each cap; what the Overview banner shows.
+    pub(crate) windows: token_dashboard_core::budget_windows::BudgetWindows,
 }
 
 pub(crate) async fn budget_alerts_handler(
@@ -118,14 +120,17 @@ pub(crate) async fn budget_get(
     State(s): State<AppState>,
 ) -> Result<Json<BudgetResponse>, ApiError> {
     let path = s.db_path.clone();
-    let b = blocking(move || preferences::get_budgets(path.as_ref()))
-        .await?
-        .0;
-    Ok(Json(BudgetResponse {
-        daily: b.daily,
-        weekly: b.weekly,
-        monthly: b.monthly,
-    }))
+    let pricing = s.prices().await?;
+    blocking(move || -> rusqlite::Result<BudgetResponse> {
+        let b = preferences::get_budgets(path.as_ref())?;
+        Ok(BudgetResponse {
+            daily: b.daily,
+            weekly: b.weekly,
+            monthly: b.monthly,
+            windows: token_dashboard_core::budget_windows::windows(path.as_ref(), &pricing)?,
+        })
+    })
+    .await
 }
 
 /// Absent: unchanged. `null` or 0: no cap.

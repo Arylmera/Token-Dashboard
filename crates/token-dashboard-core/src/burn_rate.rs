@@ -97,7 +97,8 @@ pub fn burn_rate<P: AsRef<Path>>(
     let avg_daily_cost_usd = total_cost / divisor;
     let avg_daily_tokens = ((total_tokens as f64) / divisor) as i64;
 
-    let mtd_cost_usd = mtd_cost(&conn, pricing)?;
+    let month: String = conn.query_row("SELECT date('now', 'start of month')", [], |r| r.get(0))?;
+    let mtd_cost_usd = spend_since(&conn, pricing, &month)?;
 
     // Default outputs; both branches below fill them in when applicable.
     let mut cap_mode = CapMode::None;
@@ -335,7 +336,12 @@ fn aggregate_daily(
         .collect())
 }
 
-fn mtd_cost(conn: &Connection, pricing: &Pricing) -> rusqlite::Result<f64> {
+/// Priced spend from the UTC day `from` (`YYYY-MM-DD`) on.
+pub(crate) fn spend_since(
+    conn: &Connection,
+    pricing: &Pricing,
+    from: &str,
+) -> rusqlite::Result<f64> {
     let mut stmt = conn.prepare(
         "SELECT NULLIF(model, '') AS m, \
                 COALESCE(SUM(input_tokens), 0), \
@@ -345,11 +351,11 @@ fn mtd_cost(conn: &Connection, pricing: &Pricing) -> rusqlite::Result<f64> {
                 COALESCE(SUM(cache_create_1h_tokens), 0) \
          FROM usage_hourly \
          WHERE type = 'assistant' \
-           AND substr(hour, 1, 10) >= strftime('%Y-%m-01', 'now') \
+           AND hour >= ?1 \
          GROUP BY m",
     )?;
     let mut total = 0.0;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([from], |r| {
         Ok((
             r.get::<_, Option<String>>(0)?,
             r.get::<_, i64>(1)?,

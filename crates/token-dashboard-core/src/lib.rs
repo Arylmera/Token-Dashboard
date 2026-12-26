@@ -15,6 +15,7 @@ pub mod auto_tags;
 pub mod budget_alerts;
 pub mod budget_history;
 pub mod budget_projects;
+pub mod budget_windows;
 pub mod burn_rate;
 pub mod cache_stats;
 pub mod credentials;

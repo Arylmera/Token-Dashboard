@@ -88,6 +88,9 @@ human-curated highlights.
   30 seconds without new usage. The cockpit theme uses the same rule.
 - With local limits too, the weekly forecast counts down to the reset when the
   limit holds until then. Before, it said "cap reached" on the reset date.
+- The budget alert card of the Overview shows again when a daily, weekly or
+  monthly cap is spent, nearly spent, or will be at the present rate (API
+  plan).
 
 ## [5.1.14] - 2026-12-25
 

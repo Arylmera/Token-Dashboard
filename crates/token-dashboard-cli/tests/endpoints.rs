@@ -692,6 +692,17 @@ async fn budget_round_trip() {
     assert_eq!(get_body["daily"].as_f64(), Some(5.0));
     assert_eq!(get_body["weekly"].as_f64(), Some(35.0));
     assert!(get_body["monthly"].is_null());
+    assert_eq!(
+        get_body["windows"],
+        json!({
+            "daily": {"cap_usd": 5.0, "used_usd": 0.0, "projected_usd": 0.0, "status": "ok"},
+            "weekly": {"cap_usd": 35.0, "used_usd": 0.0, "projected_usd": 0.0, "status": "ok"},
+            "monthly": null,
+        })
+    );
+    post_json(&fx.state, "/api/plan", &json!({"plan": "max"})).await;
+    let (_, subscription) = get_json(&fx.state, "/api/budget").await;
+    assert!(subscription["windows"]["daily"].is_null());
 
     // Setting a budget to 0 clears it.
     let (_, _) = post_json(&fx.state, "/api/budget", &json!({"daily": 0})).await;
