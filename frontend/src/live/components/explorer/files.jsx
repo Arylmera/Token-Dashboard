@@ -6,6 +6,7 @@ import { buildLinkMaps } from "../../lib/vaultLinks.js";
 import { vaultPathStore, initVaultPath } from "../../stores/vault-store.js";
 import { pendingNoteStore, clearPendingNote } from "../../stores/explorer-store.js";
 import { useStore } from "../../stores/use-store.js";
+import { joinPath } from "../../lib/path.js";
 import { buildTree, flattenVisible } from "../../lib/fileTree.js";
 import { rowAction } from "../../../row-action.js";
 
@@ -61,7 +62,7 @@ export function Files() {
   const openNote = useCallback(async (rel) => {
     setErr(""); setActiveRel(rel);
     try {
-      const md = await invoke("read_vault_file", { path: `${vaultPath}\\${rel.replace(/\//g, "\\")}` });
+      const md = await invoke("read_vault_file", { path: joinPath(vaultPath, rel) });
       setHtml(resolveWikilinks(await marked.parse(md), index));
     } catch (e) { setErr(String(e)); }
   }, [vaultPath, index]);

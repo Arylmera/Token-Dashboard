@@ -2,6 +2,7 @@ import React, { useState, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { initVaultPath, vaultPathStore } from "../../stores/vault-store.js";
 import { useStore } from "../../stores/use-store.js";
+import { joinPath } from "../../lib/path.js";
 import { groupByLocation, relativeTime } from "../../lib/sessionGroup.js";
 import { rowAction } from "../../../row-action.js";
 
@@ -56,7 +57,7 @@ export function Sessions() {
 
   async function openSession(s) {
     setErr(""); setActiveIdSel(s.id);
-    try { setTurns(await invoke("read_session", { path: `${s.projectDir}\\${s.id}.jsonl` })); }
+    try { setTurns(await invoke("read_session", { path: joinPath(s.projectDir, `${s.id}.jsonl`) })); }
     catch (e) { setErr(String(e)); setTurns([]); }
   }
 

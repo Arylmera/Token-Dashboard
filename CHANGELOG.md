@@ -56,6 +56,7 @@ human-curated highlights.
 - The Tags page refreshes with the rest of the dashboard.
 - The size and date buttons in Live > Explorer > Files sort the files, and
   each file shows its size.
+- Notes and transcripts open in the Explorer on macOS and Linux.
 
 ## [5.1.14] - 2026-12-25
 
