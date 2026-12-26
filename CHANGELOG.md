@@ -66,6 +66,8 @@ human-curated highlights.
 - A failed database export removes its temporary copy.
 - An answer that another machine was still writing during a pull is counted
   once after the next pull. Its first part stayed and was added to the total.
+- On Windows, a message from Live reaches Claude unchanged when Claude Code
+  was installed with npm. With some characters in it, the run did not start.
 
 ## [5.1.14] - 2026-12-25
 
