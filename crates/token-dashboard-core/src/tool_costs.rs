@@ -53,10 +53,13 @@ pub struct ToolCostReport {
 /// window, split each parent's output cost evenly across siblings, add the
 /// result-tokens cost priced at the same model's input rate, and sum into
 /// per-tool + per-MCP-server totals.
-pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostReport> {
+pub fn report<P: AsRef<Path>>(
+    db: P,
+    days: u32,
+    pricing: &Pricing,
+) -> rusqlite::Result<ToolCostReport> {
     let db = db.as_ref();
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     let days = days.max(1);
     let offset = format!("-{} days", days as i64);
 
@@ -133,7 +136,7 @@ pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostRepo
                     output_tokens: parent_output,
                     ..Default::default()
                 },
-                &pricing,
+                pricing,
             )
             .usd
             .unwrap_or(0.0),
@@ -148,7 +151,7 @@ pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostRepo
                     input_tokens: result_tokens as i64,
                     ..Default::default()
                 },
-                &pricing,
+                pricing,
             )
             .usd
             .unwrap_or(0.0),
@@ -273,7 +276,7 @@ mod tests {
         insert_tool(&c, "m", "Read", 0, 0);
         insert_tool(&c, "m", "Bash", 0, 0);
         drop(c);
-        let r = report(f.path(), 30).unwrap();
+        let r = report(f.path(), 30, &Pricing::embedded()).unwrap();
         assert_eq!(r.tools.len(), 2);
         let parent_cost = cost_for(
             "claude-opus-4-7",
@@ -299,7 +302,7 @@ mod tests {
         insert_assistant(&c, "m", "claude-opus-4-7", 0);
         insert_tool(&c, "m", "Read", 1_000_000, 0);
         drop(c);
-        let r = report(f.path(), 30).unwrap();
+        let r = report(f.path(), 30, &Pricing::embedded()).unwrap();
         let row = &r.tools[0];
         let expected = cost_for(
             "claude-opus-4-7",
@@ -332,7 +335,7 @@ mod tests {
             )
             .unwrap();
         }
-        let r = report(f.path(), 30).unwrap();
+        let r = report(f.path(), 30, &Pricing::embedded()).unwrap();
         assert_eq!(r.tools.len(), 1, "{:?}", r.tools);
         let bash = &r.tools[0];
         assert_eq!(
@@ -351,7 +354,7 @@ mod tests {
         insert_tool(&c, "m", "mcp__github__list_issues", 0, 0);
         insert_tool(&c, "m", "Read", 0, 0);
         drop(c);
-        let r = report(f.path(), 30).unwrap();
+        let r = report(f.path(), 30, &Pricing::embedded()).unwrap();
         let github = r
             .tools
             .iter()
@@ -372,7 +375,7 @@ mod tests {
         insert_tool(&c, "m", "Bash", 0, 1);
         insert_tool(&c, "m", "Bash", 0, 0);
         drop(c);
-        let r = report(f.path(), 30).unwrap();
+        let r = report(f.path(), 30, &Pricing::embedded()).unwrap();
         assert_eq!(r.tools.len(), 1);
         assert_eq!(r.tools[0].calls, 3);
         assert_eq!(r.tools[0].errors, 2);

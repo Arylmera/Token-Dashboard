@@ -93,7 +93,7 @@ pub(crate) async fn day(
         return Err(ApiError::bad_request("date must be YYYY-MM-DD"));
     }
     let date = q.date.clone();
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let path = s.db_path.clone();
     let date_q = date.clone();
     let (totals, model_rows, proj_rows, hour_rows, sess_rows, turn_rows) = blocking(move || {

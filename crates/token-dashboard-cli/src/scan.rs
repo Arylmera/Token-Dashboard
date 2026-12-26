@@ -137,8 +137,10 @@ async fn after_scan(s: AppState, stats: ScanStats) {
     // already-crossed thresholds within the same month.
     // SQLite work, so it stays off the async workers like the scan itself.
     let db = s.db_path.clone();
+    let base = s.pricing.clone();
     let check = tokio::task::spawn_blocking(move || {
-        token_dashboard_core::budget_alerts::check(db.as_ref())
+        let pricing = token_dashboard_core::pricing::effective(db.as_ref(), &base)?;
+        token_dashboard_core::budget_alerts::check(db.as_ref(), &pricing)
     });
     if let Ok(Ok(result)) = check.await {
         if !result.newly_crossed.is_empty() {

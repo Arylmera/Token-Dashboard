@@ -37,7 +37,7 @@ pub(crate) async fn by_model(
     })
     .await?
     .0;
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let out = rows
         .into_iter()
         .map(|m| {
@@ -62,7 +62,7 @@ pub(crate) async fn model_efficiency_handler(
 ) -> Result<Json<Vec<token_dashboard_core::model_efficiency::ModelRow>>, ApiError> {
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let path = s.db_path.clone();
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     blocking(move || {
         token_dashboard_core::model_efficiency::leaderboard_db(path.as_ref(), days, &pricing)
     })

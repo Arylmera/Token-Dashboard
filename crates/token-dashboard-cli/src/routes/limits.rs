@@ -35,7 +35,7 @@ pub(crate) async fn limits_get(
     State(s): State<AppState>,
 ) -> Result<Json<LimitsResponse>, ApiError> {
     let path = s.db_path.clone();
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let resp = blocking(move || -> rusqlite::Result<LimitsResponse> {
         let p = path.as_ref();
         let meta = preferences::get_limits_sync_meta(p)?;

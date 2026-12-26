@@ -81,22 +81,25 @@ pub struct BurnRate {
 }
 
 /// Compute the burn-rate projection from the on-disk DB at `db`.
-pub fn burn_rate<P: AsRef<Path>>(db: P, window_days: u32) -> rusqlite::Result<BurnRate> {
+pub fn burn_rate<P: AsRef<Path>>(
+    db: P,
+    window_days: u32,
+    pricing: &Pricing,
+) -> rusqlite::Result<BurnRate> {
     let db = db.as_ref();
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     let plan = get_plan(db).unwrap_or_else(|_| "max".to_string());
     let budgets = preferences::get_budgets(db)?;
     let window = window_days.max(1);
 
-    let daily_series = aggregate_daily(&conn, &pricing, window)?;
+    let daily_series = aggregate_daily(&conn, pricing, window)?;
     let total_cost: f64 = daily_series.iter().map(|d| d.cost_usd).sum();
     let total_tokens: i64 = daily_series.iter().map(|d| d.tokens).sum();
     let divisor = window as f64;
     let avg_daily_cost_usd = total_cost / divisor;
     let avg_daily_tokens = ((total_tokens as f64) / divisor) as i64;
 
-    let mtd_cost_usd = mtd_cost(&conn, &pricing)?;
+    let mtd_cost_usd = mtd_cost(&conn, pricing)?;
 
     // Default outputs; both branches below fill them in when applicable.
     let mut cap_mode = CapMode::None;
@@ -116,7 +119,7 @@ pub fn burn_rate<P: AsRef<Path>>(db: P, window_days: u32) -> rusqlite::Result<Bu
     //      honest and useful.
     //   3. Fall through to USD-budget math only if no weekly info exists.
     if plan != "api" {
-        if let Ok(snap) = compute_limits(db, &pricing) {
+        if let Ok(snap) = compute_limits(db, pricing) {
             weekly_cap_tokens = snap.weekly.cap;
             weekly_used_tokens = Some(snap.weekly.used);
             weekly_resets_at = snap.weekly.resets_at.clone();
@@ -433,7 +436,7 @@ mod tests {
             );
         }
         drop(conn);
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         let expected = (1.0 / 1_000_000.0)
             * cost_for(
                 "claude-opus-4-7",
@@ -485,7 +488,7 @@ mod tests {
         set_monthly_budget(&conn, budget);
         drop(conn);
 
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         // Month-to-date counts only rows on/after the 1st of the current
         // month (see mtd_cost), so near the start of a month fewer than all
         // 5 seeded days qualify. Derive the in-month count with the same
@@ -525,7 +528,7 @@ mod tests {
         set_plan(&conn, "api");
         insert_assistant(&conn, "u1", &date_offset(-1), "claude-opus-4-7", 1_000_000);
         drop(conn);
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         assert!(br.days_remaining.is_none());
         assert!(br.projected_exhaustion_date.is_none());
         assert!(br.monthly_budget_usd.is_none());
@@ -539,7 +542,7 @@ mod tests {
         set_plan(&conn, "api");
         set_monthly_budget(&conn, 100.0);
         drop(conn);
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         assert_eq!(br.avg_daily_cost_usd, 0.0);
         assert!(br.days_remaining.is_none());
         assert_eq!(br.cap_mode, CapMode::None);
@@ -575,7 +578,7 @@ mod tests {
         }
         drop(conn);
 
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         assert_eq!(br.plan, "max");
         // Either WeeklyTokens (if pricing has a Max cap) or None (if pricing
         // doesn't ship one for Max) — both are valid, but we should NOT

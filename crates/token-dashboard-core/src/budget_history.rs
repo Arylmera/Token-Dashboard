@@ -36,10 +36,13 @@ pub struct MonthRow {
 /// Per-month totals for the trailing `months` calendar months (including
 /// the current one). Sorted ascending by month so the UI can render
 /// oldest → newest as a typical timeline.
-pub fn history<P: AsRef<Path>>(db: P, months: u32) -> rusqlite::Result<Vec<MonthRow>> {
+pub fn history<P: AsRef<Path>>(
+    db: P,
+    months: u32,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<MonthRow>> {
     let db = db.as_ref();
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     // USD budgets don't apply on subscription plans (Pro/Max/Team/etc.) —
     // hide them in History so the % and threshold columns don't pretend
     // to constrain spend they don't actually cap.
@@ -95,7 +98,7 @@ pub fn history<P: AsRef<Path>>(db: P, months: u32) -> rusqlite::Result<Vec<Month
             cache_create_1h_tokens: c1,
         };
         let cost = match model.as_deref() {
-            Some(m) => cost_for(m, &usage, &pricing).usd.unwrap_or(0.0),
+            Some(m) => cost_for(m, &usage, pricing).usd.unwrap_or(0.0),
             None => 0.0,
         };
         let entry = by_month.entry(m).or_insert((0.0, 0));
@@ -181,7 +184,7 @@ mod tests {
         insert_assistant(&conn, "a", &format!("{cur_month}-15T12:00:00Z"), 1_000_000);
         insert_assistant(&conn, "b", &format!("{prev_month}-15T12:00:00Z"), 2_000_000);
         drop(conn);
-        let rows = history(f.path(), 6).unwrap();
+        let rows = history(f.path(), 6, &Pricing::embedded()).unwrap();
         assert!(rows.iter().any(|r| r.month == cur_month));
         assert!(rows.iter().any(|r| r.month == prev_month));
     }
@@ -200,7 +203,7 @@ mod tests {
             .unwrap();
         insert_assistant(&conn, "a", &format!("{cur}-01T00:30:00+02:00"), 1_000);
         drop(conn);
-        let rows = history(f.path(), 3).unwrap();
+        let rows = history(f.path(), 3, &Pricing::embedded()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].month, prev);
     }
@@ -226,7 +229,7 @@ mod tests {
         // Budget = 2x this month's cost → ~50%, should fire the 50 threshold.
         set_monthly_budget(&conn, per_m * 2.0);
         drop(conn);
-        let rows = history(f.path(), 3).unwrap();
+        let rows = history(f.path(), 3, &Pricing::embedded()).unwrap();
         let row = rows.iter().find(|r| r.month == cur_month).unwrap();
         assert!(row.percent.is_some());
         assert!((row.percent.unwrap() - 50.0).abs() < 1.0);
@@ -242,7 +245,7 @@ mod tests {
             .unwrap();
         insert_assistant(&conn, "a", &format!("{cur_month}-15T12:00:00Z"), 1_000_000);
         drop(conn);
-        let rows = history(f.path(), 3).unwrap();
+        let rows = history(f.path(), 3, &Pricing::embedded()).unwrap();
         let row = rows.iter().find(|r| r.month == cur_month).unwrap();
         assert!(row.percent.is_none());
         assert!(row.max_threshold_fired.is_none());

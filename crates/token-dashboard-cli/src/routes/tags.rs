@@ -42,7 +42,7 @@ pub(crate) async fn tags_summary(
     let counts = blocking(move || tag_session_counts(path_b.as_ref()))
         .await?
         .0;
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
 
     let mut by_tag: std::collections::BTreeMap<String, TagSummaryRow> = Default::default();
     for row in aggregates {

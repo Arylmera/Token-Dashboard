@@ -134,10 +134,9 @@ pub fn set_config<P: AsRef<Path>>(db: P, cfg: &AlertsConfig) -> rusqlite::Result
 /// Check whichever alert regime is active for the current plan, flag any
 /// newly-crossed thresholds, and persist updated state so each threshold
 /// fires at most once per window. See module docs for the two regimes.
-pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
+pub fn check<P: AsRef<Path>>(db: P, pricing: &Pricing) -> rusqlite::Result<AlertResult> {
     let db = db.as_ref();
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     let mut cfg = get_config(db)?;
     let plan = get_plan(db).unwrap_or_else(|_| "api".to_string());
     let subscription_mode = plan != "api";
@@ -147,7 +146,7 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
         .unwrap_or_else(|_| String::new());
 
     let monthly_budget_usd = preferences::get_budgets(db)?.monthly;
-    let mtd_cost_usd = mtd_cost(&conn, &pricing)?;
+    let mtd_cost_usd = mtd_cost(&conn, pricing)?;
     let percent = match monthly_budget_usd {
         Some(b) if b > 0.0 => (mtd_cost_usd / b) * 100.0,
         _ => 0.0,
@@ -176,7 +175,7 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
         // local JSONL estimate otherwise. An absent `anchor` means the window has no data
         // (idle / never synced) — skip it, matching the prior
         // "no server snapshot → don't fire" behavior.
-        let limits = crate::limits::compute_limits(db, &pricing)?;
+        let limits = crate::limits::compute_limits(db, pricing)?;
 
         if limits.weekly.anchor.is_some() {
             let pct = util_to_percent(limits.weekly.pct_used);
@@ -420,7 +419,7 @@ mod tests {
         let conn = Connection::open(f.path()).unwrap();
         insert_assistant(&conn, "u1", "claude-opus-4-7", 10_000_000);
         drop(conn);
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert_eq!(r.percent, 0.0);
         assert!(r.newly_crossed.is_empty());
         assert!(r.monthly_budget_usd.is_none());
@@ -446,7 +445,7 @@ mod tests {
         set_monthly_budget(&conn, per_m * 5.0); // 10M output spent on a budget of 5M output → 200%
         drop(conn);
 
-        let r1 = check(f.path()).unwrap();
+        let r1 = check(f.path(), &Pricing::embedded()).unwrap();
         assert_eq!(
             r1.newly_crossed,
             vec![50, 80, 100],
@@ -454,7 +453,7 @@ mod tests {
         );
         assert!(r1.percent >= 100.0, "percent={}", r1.percent);
 
-        let r2 = check(f.path()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded()).unwrap();
         assert!(
             r2.newly_crossed.is_empty(),
             "second check should re-fire none"
@@ -484,7 +483,7 @@ mod tests {
         cfg.muted = vec![80];
         set_config(f.path(), &cfg).unwrap();
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert!(!r.newly_crossed.contains(&80));
         assert!(r.newly_crossed.contains(&50));
         assert!(r.newly_crossed.contains(&100));
@@ -527,7 +526,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert!(r.subscription_mode);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
         assert_eq!(r.newly_crossed_5h, vec![50]);
@@ -535,7 +534,7 @@ mod tests {
         assert!(r.newly_crossed.is_empty());
 
         // Second call doesn't re-fire.
-        let r2 = check(f.path()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded()).unwrap();
         assert!(r2.newly_crossed_weekly.is_empty());
         assert!(r2.newly_crossed_5h.is_empty());
     }
@@ -565,21 +564,24 @@ mod tests {
         }
         local_usage(&conn, "a", 280, 10);
         local_usage(&conn, "b", 100, 850);
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert_eq!(r.newly_crossed_5h, vec![50, 80]);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
         // The oldest message leaves the window: its reset moves, nothing else.
         conn.execute("DELETE FROM messages WHERE uuid = 'a'", [])
             .unwrap();
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert!(r.newly_crossed_5h.is_empty(), "{:?}", r.newly_crossed_5h);
         // Usage falls, then climbs again: that is worth a new alert.
         conn.execute("UPDATE messages SET output_tokens = 60", [])
             .unwrap();
-        assert!(check(f.path()).unwrap().newly_crossed_weekly.is_empty());
+        assert!(check(f.path(), &Pricing::embedded())
+            .unwrap()
+            .newly_crossed_weekly
+            .is_empty());
         conn.execute("UPDATE messages SET output_tokens = 900", [])
             .unwrap();
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert_eq!(r.newly_crossed_5h, vec![50, 80]);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
         // An idle 5h window counts as a fall too.
@@ -588,9 +590,19 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(check(f.path()).unwrap().five_hour_percent, None);
+        assert_eq!(
+            check(f.path(), &Pricing::embedded())
+                .unwrap()
+                .five_hour_percent,
+            None
+        );
         local_usage(&conn, "c", 1, 850);
-        assert_eq!(check(f.path()).unwrap().newly_crossed_5h, vec![50, 80]);
+        assert_eq!(
+            check(f.path(), &Pricing::embedded())
+                .unwrap()
+                .newly_crossed_5h,
+            vec![50, 80]
+        );
     }
 
     #[test]
@@ -619,7 +631,7 @@ mod tests {
         crate::preferences::set_limit_cap_override(f.path(), "limits_5h_cap_override", Some(1000))
             .unwrap();
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert!(r.subscription_mode);
         assert_eq!(r.five_hour_percent, Some(60.0));
         assert_eq!(r.newly_crossed_5h, vec![50]);
@@ -640,7 +652,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let r1 = check(f.path()).unwrap();
+        let r1 = check(f.path(), &Pricing::embedded()).unwrap();
         assert_eq!(r1.newly_crossed_weekly, vec![50, 80]);
 
         // Roll the weekly window — fired list should clear.
@@ -651,7 +663,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let r2 = check(f.path()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded()).unwrap();
         assert_eq!(r2.newly_crossed_weekly, vec![50, 80]);
     }
 
@@ -685,7 +697,7 @@ mod tests {
         set_monthly_budget(&conn, per_m * 5.0);
         drop(conn);
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded()).unwrap();
         assert_ne!(r.month, "2020-01");
         // Fresh month → fired list reset, so all thresholds re-fire.
         assert_eq!(r.newly_crossed, vec![50, 80, 100]);

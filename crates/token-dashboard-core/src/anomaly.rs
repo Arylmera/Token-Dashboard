@@ -33,9 +33,13 @@ const MIN_SESSIONS: usize = 5;
 /// Detect cost outliers across the last `days` days, flagging any session
 /// whose cost is more than `k` standard deviations above its project's
 /// rolling mean. Sorted by Z-score descending, then by session id.
-pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anomaly>> {
+pub fn detect(
+    conn: &Connection,
+    days: u32,
+    k: f64,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<Anomaly>> {
     let cutoff = cutoff_iso(conn, days)?;
-    let pricing = Pricing::embedded();
 
     let mut stmt = conn.prepare(
         "SELECT session_id, project_slug, model, MIN(timestamp), \
@@ -73,7 +77,7 @@ pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anom
                 cache_create_5m_tokens: c5,
                 cache_create_1h_tokens: c1,
             },
-            &pricing,
+            pricing,
         )
         .usd
         .unwrap_or(0.0);
@@ -128,9 +132,14 @@ pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anom
 }
 
 /// Path-based wrapper used by the HTTP handler.
-pub fn detect_db<P: AsRef<Path>>(db: P, days: u32, k: f64) -> rusqlite::Result<Vec<Anomaly>> {
+pub fn detect_db<P: AsRef<Path>>(
+    db: P,
+    days: u32,
+    k: f64,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<Anomaly>> {
     let conn = crate::queries::open_ro(db)?;
-    detect(&conn, days, k)
+    detect(&conn, days, k, pricing)
 }
 
 fn cutoff_iso(conn: &Connection, days: u32) -> rusqlite::Result<String> {
@@ -189,7 +198,7 @@ mod tests {
         }
         insert(&c, "uX", "sX", "A", 20_000_000);
 
-        let rows = detect(&c, 30, 3.0).unwrap();
+        let rows = detect(&c, 30, 3.0, &Pricing::embedded()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].session_id, "sX");
         assert_eq!(rows[0].project_slug, "A");
@@ -206,7 +215,7 @@ mod tests {
         for i in 0..5 {
             insert(&c, &format!("x{i}"), &format!("x{i}"), "A", 20_000_000);
         }
-        let ids: Vec<String> = detect(&c, 30, 3.0)
+        let ids: Vec<String> = detect(&c, 30, 3.0, &Pricing::embedded())
             .unwrap()
             .into_iter()
             .map(|a| a.session_id)
@@ -219,7 +228,7 @@ mod tests {
         let f = fresh_db();
         let c = Connection::open(f.path()).unwrap();
         insert(&c, "u", "s", "A", 1_000);
-        let rows = detect(&c, 30, 3.0).unwrap();
+        let rows = detect(&c, 30, 3.0, &Pricing::embedded()).unwrap();
         assert!(rows.is_empty());
     }
 
@@ -230,7 +239,7 @@ mod tests {
         for i in 0..6 {
             insert(&c, &format!("u{i}"), &format!("s{i}"), "A", 1_000_000);
         }
-        let rows = detect(&c, 30, 3.0).unwrap();
+        let rows = detect(&c, 30, 3.0, &Pricing::embedded()).unwrap();
         assert!(rows.is_empty());
     }
 
@@ -244,7 +253,7 @@ mod tests {
         insert(&c, "uX", "sX", "A", 20_000_000);
         drop(c);
 
-        let rows = detect_db(f.path(), 30, 3.0).unwrap();
+        let rows = detect_db(f.path(), 30, 3.0, &Pricing::embedded()).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].session_id, "sX");
     }

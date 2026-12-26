@@ -64,7 +64,7 @@ pub(crate) async fn prompts(
     })
     .await?
     .0;
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let mut out: Vec<PromptResponse> = Vec::with_capacity(rows.len());
     for row in rows {
         let estimated_cost_usd = match row.model.as_deref() {

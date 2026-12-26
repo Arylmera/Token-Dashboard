@@ -3,12 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Deserialize;
-use token_dashboard_core::Pricing;
+use token_dashboard_core::{pricing, Pricing};
 use tokio::sync::broadcast;
+
+use crate::errors::{blocking, ApiError};
 
 #[derive(Clone)]
 pub struct AppState {
     pub db_path: Arc<PathBuf>,
+    /// The price table without the user's edits. Reports use [`Self::prices`].
     pub pricing: Arc<Pricing>,
     /// Path passed to `scan_dir` when `/api/scan` fires. Defaults to
     /// `~/.claude/projects` in `main.rs` but tests override it.
@@ -50,6 +53,13 @@ impl AppState {
             scan_error: Arc::new(tokio::sync::Mutex::new(None)),
             share: Arc::new(tokio::sync::Mutex::new(None)),
         }
+    }
+
+    /// The price table with the overrides the user set in Settings.
+    pub(crate) async fn prices(&self) -> Result<Arc<Pricing>, ApiError> {
+        let (path, base) = (self.db_path.clone(), self.pricing.clone());
+        let prices = blocking(move || pricing::effective(path.as_ref(), &base)).await?;
+        Ok(Arc::new(prices.0))
     }
 }
 

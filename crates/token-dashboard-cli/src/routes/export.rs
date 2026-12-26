@@ -69,7 +69,7 @@ pub(crate) async fn export_csv(
     Query(q): Query<SessionsQs>,
 ) -> Result<axum::response::Response, ApiError> {
     let path = s.db_path.clone();
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let tag = q.tag.clone();
     let csv_text = blocking(move || -> rusqlite::Result<String> {
         let rows = compute_session_export(
@@ -135,7 +135,7 @@ pub(crate) async fn export_json(
     Query(q): Query<SessionsQs>,
 ) -> Result<axum::response::Response, ApiError> {
     let path = s.db_path.clone();
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let tag = q.tag.clone();
     let rows = blocking(move || {
         compute_session_export(

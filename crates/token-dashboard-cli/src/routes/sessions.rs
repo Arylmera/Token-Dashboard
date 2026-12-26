@@ -97,7 +97,7 @@ pub(crate) async fn sessions(
     let path = s.db_path.clone();
     let limit = clamp_limit(q.limit.unwrap_or(20), 20);
     let by_cost = q.order.as_deref() == Some("cost");
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let path_for_query = path.clone();
     let (rows, mut rollups) = blocking(move || {
         let db = path_for_query.as_ref();

@@ -941,6 +941,68 @@ async fn pricing_round_trip() {
         .unwrap_or(false));
 }
 
+/// An edited price must reach every report that shows a cost.
+#[tokio::test]
+async fn pricing_override_changes_every_cost() {
+    let now = chrono_like_rfc3339(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64,
+    );
+    let mut answer = assistant_with_tool("a1", &now, "Edit", "file_path", "a.rs");
+    answer["message"]["usage"] = json!({"input_tokens": 0, "output_tokens": 1_000_000});
+    let fx = setup_with_jsonl(&[user("u1", "2026-01-01T00:00:00Z", "hi"), answer]);
+    post_json(
+        &fx.state,
+        "/api/sessions/s1/tags",
+        &json!({"add": ["t"], "remove": []}),
+    )
+    .await;
+    let day = &now[..10];
+    let day_url = format!("/api/day?date={day}");
+    let reports = [
+        ("/api/overview", "/cost_usd"),
+        ("/api/daily", "/1/cost_usd"),
+        ("/api/by-model", "/0/cost_usd"),
+        ("/api/hourly?hours=24", "/23/cost_usd"),
+        ("/api/sessions", "/0/cost_usd"),
+        ("/api/prompts", "/0/estimated_cost_usd"),
+        ("/api/tags-summary", "/0/cost_usd"),
+        ("/api/phase-split", "/execute/cost_usd"),
+        ("/api/tool-costs", "/total_cost_usd"),
+        ("/api/model_efficiency", "/0/cost_usd"),
+        ("/api/burn-rate", "/mtd_cost_usd"),
+        ("/api/budget-alerts", "/mtd_cost_usd"),
+        ("/api/budget/history?months=1", "/0/total_cost_usd"),
+        ("/api/budget/projects", "/0/mtd_cost_usd"),
+        (day_url.as_str(), "/by_model/0/cost"),
+        ("/api/export.json", "/0/cost_usd"),
+    ];
+    let mut before = Vec::new();
+    for (url, field) in reports {
+        let (_, v) = get_json(&fx.state, url).await;
+        let cost = v.pointer(field).and_then(Value::as_f64);
+        before.push(cost.unwrap_or_else(|| panic!("{url} {field}: {v}")));
+    }
+    let (_, prices) = get_json(&fx.state, "/api/pricing").await;
+    let output = prices["defaults"]["claude-opus-4-7"]["output"]
+        .as_f64()
+        .unwrap();
+    let body = json!({"output": output * 10.0});
+    let (status, _) = post_json(&fx.state, "/api/pricing/claude-opus-4-7", &body).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut stale = Vec::new();
+    for ((url, field), old) in reports.into_iter().zip(before) {
+        let (_, v) = get_json(&fx.state, url).await;
+        let new = v.pointer(field).and_then(Value::as_f64).unwrap();
+        if old <= 0.0 || (new / old - 10.0).abs() > 0.01 {
+            stale.push(format!("{url}: {old} -> {new}"));
+        }
+    }
+    assert!(stale.is_empty(), "{stale:#?}");
+}
+
 #[tokio::test]
 async fn pricing_unknown_model_404() {
     let fx = setup_with_jsonl(&[]);

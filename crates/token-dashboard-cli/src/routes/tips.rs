@@ -33,7 +33,8 @@ pub(crate) async fn tips_dismiss_handler(
 
 pub(crate) async fn tips_handler(State(s): State<AppState>) -> Result<Json<Vec<Tip>>, ApiError> {
     let path = s.db_path.clone();
-    blocking(move || all_tips(path.as_ref(), None)).await
+    let pricing = s.prices().await?;
+    blocking(move || all_tips(path.as_ref(), None, &pricing)).await
 }
 
 #[derive(Deserialize, Default)]

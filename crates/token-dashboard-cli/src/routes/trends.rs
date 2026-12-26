@@ -55,7 +55,7 @@ pub(crate) async fn daily(
     })
     .await?
     .0;
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let mut cost_by_day: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for r in priced {
         let cr = cost_for(&r.model, &Usage::from(&r), &pricing);
@@ -91,7 +91,9 @@ pub(crate) async fn burn_rate_handler(
 ) -> Result<Json<token_dashboard_core::burn_rate::BurnRate>, ApiError> {
     let window = q.window_days.unwrap_or(7).clamp(1, 90);
     let path = s.db_path.clone();
-    blocking(move || token_dashboard_core::burn_rate::burn_rate(path.as_ref(), window)).await
+    let pricing = s.prices().await?;
+    blocking(move || token_dashboard_core::burn_rate::burn_rate(path.as_ref(), window, &pricing))
+        .await
 }
 
 #[derive(Deserialize, Default)]
@@ -107,7 +109,9 @@ pub(crate) async fn anomalies_handler(
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let k = q.k.unwrap_or(3.0).max(0.5);
     let path = s.db_path.clone();
-    blocking(move || token_dashboard_core::anomaly::detect_db(path.as_ref(), days, k)).await
+    let pricing = s.prices().await?;
+    blocking(move || token_dashboard_core::anomaly::detect_db(path.as_ref(), days, k, &pricing))
+        .await
 }
 
 #[derive(Deserialize, Default)]
@@ -148,7 +152,7 @@ pub(crate) async fn hourly(
     // pricing table. The frontend treats the array as oldest-first:
     // index i → (hours - 1 - i) hours ago, so arr[arr.length - 1] is
     // the current hour (what buildBurn keys on as "rate").
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let n = hours as usize;
     let mut slots: Vec<HourlySlot> = (0..n)
         .map(|i| HourlySlot {

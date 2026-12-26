@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::pricing::Pricing;
 use crate::queries::open_ro;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -596,9 +597,9 @@ fn project_cwds<P: AsRef<Path>>(
     Ok(out)
 }
 
-fn anomaly_tips<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<Tip>> {
+fn anomaly_tips<P: AsRef<Path>>(db: P, pricing: &Pricing) -> rusqlite::Result<Vec<Tip>> {
     let conn = open_ro(db.as_ref())?;
-    let rows = crate::anomaly::detect(&conn, 30, 3.0)?;
+    let rows = crate::anomaly::detect(&conn, 30, 3.0, pricing)?;
     let Some(worst) = rows.into_iter().next() else {
         return Ok(Vec::new());
     };
@@ -639,7 +640,11 @@ fn anomaly_tips<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<Tip>> {
     }])
 }
 
-pub fn all_tips<P: AsRef<Path>>(db: P, today_iso: Option<&str>) -> rusqlite::Result<Vec<Tip>> {
+pub fn all_tips<P: AsRef<Path>>(
+    db: P,
+    today_iso: Option<&str>,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<Tip>> {
     let owned;
     let today = match today_iso {
         Some(t) => t,
@@ -655,7 +660,7 @@ pub fn all_tips<P: AsRef<Path>>(db: P, today_iso: Option<&str>) -> rusqlite::Res
     tips.extend(outlier_tips(db.as_ref(), today)?);
     tips.extend(waste_tips(db.as_ref(), today)?);
     tips.extend(stuck_loop_tips(db.as_ref())?);
-    tips.extend(anomaly_tips(db.as_ref())?);
+    tips.extend(anomaly_tips(db.as_ref(), pricing)?);
     let slugs = tips.iter().filter_map(|t| t.project_slug.clone()).collect();
     let cwds = project_cwds(db.as_ref(), &slugs)?;
     for t in &mut tips {

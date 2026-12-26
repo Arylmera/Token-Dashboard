@@ -278,6 +278,11 @@ fn write_overrides<P: AsRef<Path>>(db: P, overrides: &Overrides) -> rusqlite::Re
     Ok(())
 }
 
+/// `base` with the user's overrides: the prices every report must use.
+pub fn effective<P: AsRef<Path>>(db: P, base: &Pricing) -> rusqlite::Result<Pricing> {
+    Ok(apply_overrides(base, &get_pricing_overrides(db)?))
+}
+
 /// Merge `partial` into the override row for `model`. Returns the
 /// resulting per-model override (empty map signals fully cleared).
 pub fn set_pricing_override<P: AsRef<Path>>(

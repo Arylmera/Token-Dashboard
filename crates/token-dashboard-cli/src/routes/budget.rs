@@ -21,7 +21,8 @@ pub(crate) async fn budget_alerts_handler(
     State(s): State<AppState>,
 ) -> Result<Json<token_dashboard_core::budget_alerts::AlertResult>, ApiError> {
     let path = s.db_path.clone();
-    blocking(move || token_dashboard_core::budget_alerts::check(path.as_ref())).await
+    let pricing = s.prices().await?;
+    blocking(move || token_dashboard_core::budget_alerts::check(path.as_ref(), &pricing)).await
 }
 
 pub(crate) async fn budget_alerts_config_get(
@@ -68,7 +69,9 @@ pub(crate) async fn budget_projects_get(
     State(s): State<AppState>,
 ) -> Result<Json<Vec<token_dashboard_core::budget_projects::ProjectAllocation>>, ApiError> {
     let path = s.db_path.clone();
-    blocking(move || token_dashboard_core::budget_projects::allocations(path.as_ref())).await
+    let pricing = s.prices().await?;
+    blocking(move || token_dashboard_core::budget_projects::allocations(path.as_ref(), &pricing))
+        .await
 }
 
 #[derive(Deserialize)]
@@ -108,7 +111,9 @@ pub(crate) async fn budget_history_get(
 ) -> Result<Json<Vec<token_dashboard_core::budget_history::MonthRow>>, ApiError> {
     let months = q.months.unwrap_or(6).clamp(1, 36);
     let path = s.db_path.clone();
-    blocking(move || token_dashboard_core::budget_history::history(path.as_ref(), months)).await
+    let pricing = s.prices().await?;
+    blocking(move || token_dashboard_core::budget_history::history(path.as_ref(), months, &pricing))
+        .await
 }
 
 pub(crate) async fn budget_get(

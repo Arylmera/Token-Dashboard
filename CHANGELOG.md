@@ -25,6 +25,10 @@ human-curated highlights.
 - The tool cost and model efficiency reports show the real errors, result
   sizes and result costs; they read them on the wrong row and always showed
   zero.
+- Prices that you edit in Settings are used in every cost: overview, projects,
+  sessions, prompts, tags, budgets, alerts, tips and exports. The
+  `TOKEN_DASHBOARD_PRICING` file also reaches the budget, burn-rate, anomaly
+  and tool-cost reports.
 
 ## [5.1.14] - 2026-12-25
 

@@ -55,9 +55,10 @@ pub(crate) async fn overview(
     })
     .await?
     .0;
+    let pricing = s.prices().await?;
     let mut cost_usd = 0.0;
     for m in models {
-        let r = cost_for(&m.model, &Usage::from(&m), &s.pricing);
+        let r = cost_for(&m.model, &Usage::from(&m), &pricing);
         if let Some(usd) = r.usd {
             cost_usd += usd;
         }
@@ -111,7 +112,8 @@ pub(crate) async fn tool_costs_handler(
 ) -> Result<Json<token_dashboard_core::tool_costs::ToolCostReport>, ApiError> {
     let days = q.days.unwrap_or(30).clamp(1, 365);
     let path = s.db_path.clone();
-    blocking(move || token_dashboard_core::tool_costs::report(path.as_ref(), days)).await
+    let pricing = s.prices().await?;
+    blocking(move || token_dashboard_core::tool_costs::report(path.as_ref(), days, &pricing)).await
 }
 
 #[derive(Deserialize, Default)]
@@ -162,7 +164,7 @@ pub(crate) async fn phase_split_endpoint(
     })
     .await?
     .0;
-    let pricing = s.pricing.clone();
+    let pricing = s.prices().await?;
     let mut plan = PhaseBin::default();
     let mut execute = PhaseBin::default();
     let mut other = PhaseBin::default();
