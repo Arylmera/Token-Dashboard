@@ -63,9 +63,13 @@ fn days_to_ymd(mut days: i64) -> (i64, i64, i64) {
     (y, m, d)
 }
 
-/// True when the stored target names the file or the agent, not the whole call.
+/// True when the stored target is only a part of the call: the file, the agent,
+/// the pattern without its folder, the address without its question.
 fn target_is_partial(tool: &str) -> bool {
-    matches!(tool, "Read" | "Edit" | "Write" | "Task" | "Skill")
+    matches!(
+        tool,
+        "Read" | "Edit" | "Write" | "Task" | "Skill" | "Grep" | "Glob" | "WebFetch"
+    )
 }
 
 /// Group consecutive identical `(tool_name, target)` rows per session
@@ -235,6 +239,10 @@ mod tests {
         // The path is not the whole call: these are different edits and pages.
         calls.extend([("Edit", Some("a.rs"), false); 4]);
         calls.extend([("Read", Some("b.rs"), false); 4]);
+        // The stored target leaves the folder and the question out.
+        calls.extend([("Grep", Some("TODO"), false); 4]);
+        calls.extend([("Glob", Some("*.rs"), false); 4]);
+        calls.extend([("WebFetch", Some("https://a.b"), false); 4]);
         scanned(&c, &calls);
         assert_eq!(detect(&c, 3, 100_000).unwrap(), vec![]);
     }
