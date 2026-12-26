@@ -1354,15 +1354,22 @@ async fn remote_source_input_errors_are_client_errors() {
     for bad in [
         json!({ "label": "  ", "base_url": "http://127.0.0.1:9" }),
         json!({ "label": "desk", "base_url": "/" }),
+        json!({ "label": "desk", "base_url": "  " }),
+        json!({ "label": "desk", "base_url": "not a url" }),
+        json!({ "label": "desk", "base_url": "ftp://127.0.0.1" }),
+        json!({ "label": "desk", "base_url": "http://" }),
     ] {
         let (status, body) = post_json(&fx.state, url, &bad).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert!(body["error"].as_str().unwrap().contains("required"));
+        assert!(body["error"].as_str().unwrap().contains("base_url"));
     }
     let (status, row) = post_json(&fx.state, url, &ok).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = post_json(&fx.state, url, &ok).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "same address twice");
+    let spaced = json!({ "label": "desk", "base_url": " http://127.0.0.1:9/ " });
+    let (status, _) = post_json(&fx.state, url, &spaced).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "same address, spaced");
 
     let (status, _) = post_json(&fx.state, &format!("{url}/999/sync"), &json!({})).await;
     assert_eq!(status, StatusCode::NOT_FOUND);

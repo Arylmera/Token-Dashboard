@@ -92,7 +92,8 @@ pub fn list<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<RemoteSource>> {
     Ok(out)
 }
 
-/// Add a new remote source. URL is canonicalised (trailing slash stripped).
+/// Add a new remote source. URL is canonicalised (blanks and trailing slash
+/// stripped) and must be an http(s) address.
 /// Returns the inserted row (with bearer redacted).
 pub fn add<P: AsRef<Path>>(
     db: P,
@@ -101,10 +102,19 @@ pub fn add<P: AsRef<Path>>(
     bearer: Option<&str>,
 ) -> rusqlite::Result<RemoteSource> {
     let label = label.trim();
-    let url = base_url.trim_end_matches('/').to_string();
+    let url = base_url.trim().trim_end_matches('/').to_string();
     if label.is_empty() || url.is_empty() {
         return Err(rusqlite::Error::InvalidParameterName(
             "label and base_url required".into(),
+        ));
+    }
+    let lower = url.to_ascii_lowercase();
+    let host = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"));
+    if host.is_none_or(|h| h.is_empty() || h.contains(char::is_whitespace)) {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "base_url must be an http:// or https:// address".into(),
         ));
     }
     let c = open(db.as_ref())?;
