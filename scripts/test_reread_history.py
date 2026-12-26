@@ -35,9 +35,13 @@ class Reread(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
         self.db = os.path.join(tmp.name, "it's a test.db")
-        self.kept = os.path.join(tmp.name, "kept.jsonl")
-        self.codex = os.path.join(tmp.name, "codex.jsonl")
-        self.gone = os.path.join(tmp.name, "gone.jsonl")
+        self.projects = os.path.join(tmp.name, "projects")
+        self.other = os.path.join(tmp.name, "other")
+        os.mkdir(self.projects)
+        os.mkdir(self.other)
+        self.kept = os.path.join(self.projects, "kept.jsonl")
+        self.codex = os.path.join(self.other, "codex.jsonl")
+        self.gone = os.path.join(self.projects, "gone.jsonl")
         for path in (self.kept, self.codex):
             self.write(path, "{}\n")
         self.sql(SCHEMA)
@@ -102,7 +106,7 @@ class Reread(unittest.TestCase):
     def call(self, *args):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            code = reread.main(["--db", self.db, *args])
+            code = reread.main(["--db", self.db, "--projects", self.projects, *args])
         return code, out.getvalue()
 
     def refused(self, reason):
@@ -122,13 +126,13 @@ class Reread(unittest.TestCase):
         self.assertEqual(self.dump(), before)
         self.assertEqual(self.backups(), [])
 
-    def test_run_resets_only_the_marks_of_transcripts_on_disk(self):
+    def test_run_resets_only_the_marks_of_transcripts(self):
         before = self.dump()
         code, out = self.call("--run")
         self.assertEqual(code, 0, out)
         after = self.dump()
         read = {row[0]: row[2] for row in after["files"]}
-        self.assertEqual(read, {self.kept: 0, self.codex: 3, self.gone: 3})
+        self.assertEqual(read, {self.kept: 0, self.codex: 3, self.gone: 0})
         for table in ("messages", "tool_calls", "usage_hourly"):
             self.assertEqual(after[table], before[table])
         self.assertEqual(len(self.backups()), 1, "one backup, nothing left over")
@@ -144,7 +148,7 @@ class Reread(unittest.TestCase):
         code, out = self.call("--run")
         self.assertEqual(code, 0, out)
         self.assertIn("Already done", out)
-        self.assertIn("Every transcript on disk was read again.", out)
+        self.assertIn("Every transcript in ", out)
         self.assertEqual((self.dump(), self.backups()), (before, backups))
 
     def test_it_names_the_transcripts_that_cannot_be_read_now(self):
@@ -170,11 +174,55 @@ class Reread(unittest.TestCase):
                 self.assertIn("Already done", out)
                 self.assertIn("Not read to the end: 1\n", out)
                 self.assertIn(self.kept, out)
+                self.assertIn("(more lines to read)" if upto else "(not read yet)", out)
             self.assertEqual(self.dump(), before, "the app finishes it, nothing to write")
         with self.blocked(self.kept):
             self.assertIn("Not read to the end: 1\n", self.call()[1])
         self.app_reads(self.kept, 6)
         self.assertNotIn("Not read", self.call()[1])
+
+    def test_a_transcript_that_comes_back_is_read_again(self):
+        self.call("--run")
+        self.app_reads(self.kept, 3)
+        self.write(self.gone, "{}\n")
+        out = self.call()[1]
+        self.assertIn("Not read to the end: 1\n", out)
+        self.assertIn(self.gone, out)
+
+    def test_nothing_is_done_when_every_transcript_is_gone(self):
+        os.remove(self.kept)
+        before = self.dump()
+        self.assertIn("Nothing to do", self.call("--run")[1])
+        self.assertEqual(self.dump(), before)
+
+    def test_a_transcript_that_the_app_never_read_is_named(self):
+        self.call("--run")
+        self.app_reads(self.kept, 3)
+        new = os.path.join(self.projects, "p", "new.jsonl")
+        os.mkdir(os.path.dirname(new))
+        self.write(new, "{}\n")
+        out = self.call()[1]
+        self.assertIn("Not read to the end: 1\n", out)
+        self.assertIn(new, out)
+
+    def test_only_the_marks_that_the_app_uses_count(self):
+        """One file can have two spellings, and an old folder is not read."""
+        old = os.path.join(self.other, "old.jsonl")
+        self.write(old, "{}\n")
+        twin = os.path.join(self.projects, ".", "kept.jsonl")
+        for path in (old, twin):
+            self.sql(f"INSERT INTO files VALUES ('{self.q(path)}', 1, 3, 1, 'claude')")
+        self.call("--run")
+        self.app_reads(self.kept, 3)
+        self.assertNotIn("Not read", self.call()[1])
+
+    def test_a_folder_that_cannot_be_listed_is_named(self):
+        self.call("--run")
+        self.app_reads(self.kept, 3)
+        os.rename(self.projects, self.projects + "-away")
+        out = self.call()[1]
+        self.assertIn("Not read to the end: 1\n", out)
+        self.assertIn(self.projects, out)
 
     def test_an_unfinished_last_line_is_not_a_skipped_transcript(self):
         self.write(self.kept, '{}\n{"half')
@@ -189,7 +237,7 @@ class Reread(unittest.TestCase):
 
     def test_a_long_list_is_cut_and_counted(self):
         for i in range(reread.LISTED + 5):
-            path = os.path.join(self.dir, f"more{i}.jsonl")
+            path = os.path.join(self.projects, f"more{i}.jsonl")
             self.write(path, "{}\n")
             self.sql(f"INSERT INTO files VALUES ('{self.q(path)}', 1, 3, 1, 'claude')")
         self.call("--run")

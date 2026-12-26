@@ -6,7 +6,7 @@ only new lines, so the history keeps the gap until the transcripts are read
 again. This script makes a backup, checks it, and then sets the scan marks back
 to the start; the next start of the app reads every transcript that is still on
 disk. Nothing else is changed. Figures of transcripts that are gone stay as
-they are.
+they are; one that comes back, for example with its drive, is read then.
 
 Install and start the new version once, quit it, then:
 
@@ -140,7 +140,7 @@ def unread(path, read=0):
             while True:
                 block = f.read(1 << 20)
                 if b"\n" in block:
-                    return "not read yet"
+                    return "more lines to read" if read else "not read yet"
                 if not block:
                     return None  # Only a last line without its end.
     except OSError as e:
@@ -155,15 +155,41 @@ def show(title, reasons):
         print(f"  and {len(reasons) - LISTED} more")
 
 
-def show_state(done, here):
+def key(path):
+    """The same for each spelling of a path in the database."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def left_to_read(projects, read):
+    """{path: reason} of what the app did not read to the end, or not at all."""
+    left = {}
+
+    def cannot_list(e):
+        left[e.filename or projects] = e.strerror or str(e)
+
+    for folder, _, names in os.walk(projects, onerror=cannot_list):
+        for name in names:
+            path = os.path.join(folder, name)
+            # The app does not follow links either.
+            if name.endswith(".jsonl") and not os.path.islink(path):
+                why = unread(path, read.get(key(path), 0))
+                if why:
+                    left[path] = why
+    return left
+
+
+def show_state(done, marked, projects):
     print(f"Already done at {done}. Nothing to change.")
-    left = {p: why for p, why in ((p, unread(p, read)) for p, read in here.items()) if why}
+    read = {}
+    for path, size in marked.items():
+        read[key(path)] = max(size, read.get(key(path), 0))
+    left = left_to_read(projects, read)
     if not left:
-        print("Every transcript on disk was read again.")
+        print(f"Every transcript in {projects} was read to the end.")
         return
     show("Not read to the end", left)
-    print("Close the programs that use these files and start the app: it reads them.")
-    print("Run this again after that to see if one is left.")
+    print("Nothing is lost: the app reads them at its next scan, when no other program")
+    print("locks them. Start it, and run this again after that to see if one is left.")
 
 
 def cannot_read(path):
@@ -263,7 +289,7 @@ def open_alone(db):
     return conn
 
 
-def reread(db, run):
+def reread(db, projects, run):
     db = os.path.abspath(db)
     if not os.path.isfile(db):
         raise Refused(f"no database at {db}")
@@ -275,13 +301,14 @@ def reread(db, run):
         check_schema(conn)
         here, gone = marks(conn)
         if done_at(conn):
-            show_state(done_at(conn), here)
+            show_state(done_at(conn), {**here, **gone}, projects)
             return
         print(f"Database: {db} ({gb(size_of(db))})")
         print(f"Transcripts to read again: {len(here)}")
         print(f"Transcripts that are gone: {len(gone)} (their figures stay as they are)")
         if gone:
-            print("  If they are on a drive that is not connected, connect it first.")
+            print("  If they are on a drive that is not connected, connect it first,")
+            print("  or later: the app reads them when they are back.")
         if not here:
             print("Nothing to do.")
             return
@@ -299,7 +326,7 @@ def reread(db, run):
         # Everything that can fail comes before the marks are reset.
         print(f"Backup: {backup}")
         print(how_to_go_back(db, backup), flush=True)
-        reset_marks(conn, here)
+        reset_marks(conn, [*here, *gone])
     finally:
         conn.close()
     print("Done. Start the app: it reads the transcripts again in the background.")
@@ -313,17 +340,24 @@ def default_db():
     )
 
 
+def default_projects():
+    return os.environ.get("CLAUDE_PROJECTS_DIR") or os.path.join(
+        os.path.expanduser("~"), ".claude", "projects"
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Make Token Dashboard read all Claude Code transcripts again, once."
     )
     parser.add_argument("--db", default=default_db(), help="default: %(default)s")
+    parser.add_argument("--projects", default=default_projects(), help="default: %(default)s")
     parser.add_argument("--run", action="store_true", help="do it; without this, only show")
     args = parser.parse_args(argv)
     # A symlink has its -wal file beside the real database.
     db = os.path.realpath(args.db)
     try:
-        reread(db, args.run)
+        reread(db, os.path.abspath(args.projects), args.run)
     except (Refused, sqlite3.Error, OSError) as e:
         print(f"Stopped: {e}", file=sys.stderr)
         return 1
