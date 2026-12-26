@@ -9,14 +9,14 @@
 //! All SQL reads from `messages` / `tool_calls` directly (the
 //! `messages_all` view passthrough lands with the ATTACH layer).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::pricing::Pricing;
+use crate::pricing::{cost_for, Pricing, Usage};
 use crate::queries::open_ro;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -243,41 +243,56 @@ fn repeated_target_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<
     Ok(out)
 }
 
-fn right_size_tips<P: AsRef<Path>>(db: P, today: &str) -> rusqlite::Result<Vec<Tip>> {
+fn right_size_tips<P: AsRef<Path>>(
+    db: P,
+    today: &str,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<Tip>> {
     let since = iso_days_ago(today, 7);
     let conn = open_ro(db)?;
     let mut out = Vec::new();
     let mut stmt = conn.prepare(
-        "SELECT project_slug, \
-                COUNT(*) AS n, \
-                SUM(input_tokens+cache_create_5m_tokens+cache_create_1h_tokens) AS in_tok, \
-                SUM(output_tokens) AS out_tok \
+        "SELECT project_slug, model, COUNT(*), \
+                COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), \
+                COALESCE(SUM(cache_read_tokens), 0), \
+                COALESCE(SUM(cache_create_5m_tokens), 0), \
+                COALESCE(SUM(cache_create_1h_tokens), 0) \
          FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND model LIKE '%opus%' \
            AND output_tokens < 500 AND is_sidechain = 0 \
            AND timestamp >= ? \
-         GROUP BY project_slug",
+         GROUP BY project_slug, model",
     )?;
-    let rows: Vec<(Option<String>, i64, i64, i64)> = stmt
-        .query_map([&since], |r| {
-            let slug: Option<String> = r.get(0)?;
-            let n: Option<i64> = r.get(1)?;
-            let in_tok: Option<i64> = r.get(2)?;
-            let out_tok: Option<i64> = r.get(3)?;
-            Ok((
-                slug,
-                n.unwrap_or(0),
-                in_tok.unwrap_or(0),
-                out_tok.unwrap_or(0),
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    for (slug_o, n, in_tok, out_tok) in rows {
+    // Per project: turns, cost on the Opus model used, cost of the same turns
+    // on Sonnet.
+    let mut by_slug: BTreeMap<Option<String>, (i64, f64, f64)> = BTreeMap::new();
+    let rows = stmt.query_map([&since], |r| {
+        let usage = Usage {
+            input_tokens: r.get(3)?,
+            output_tokens: r.get(4)?,
+            cache_read_tokens: r.get(5)?,
+            cache_create_5m_tokens: r.get(6)?,
+            cache_create_1h_tokens: r.get(7)?,
+        };
+        Ok((
+            r.get(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            usage,
+        ))
+    })?;
+    for row in rows {
+        let (slug, model, n, usage) = row?;
+        let cost = |model: &str| cost_for(model, &usage, pricing).usd.unwrap_or(0.0);
+        let entry = by_slug.entry(slug).or_default();
+        entry.0 += n;
+        entry.1 += cost(&model);
+        entry.2 += cost("claude-sonnet");
+    }
+    for (slug_o, (n, api_opus, api_sonnet)) in by_slug {
         if n < 10 {
             continue;
         }
-        let api_opus = (in_tok as f64 * 15.0 + out_tok as f64 * 75.0) / 1_000_000.0;
-        let api_sonnet = (in_tok as f64 * 3.0 + out_tok as f64 * 15.0) / 1_000_000.0;
         let savings = api_opus - api_sonnet;
         if savings < 1.0 {
             continue;
@@ -656,7 +671,7 @@ pub fn all_tips<P: AsRef<Path>>(
     let mut tips = Vec::new();
     tips.extend(cache_discipline_tips(db.as_ref(), today)?);
     tips.extend(repeated_target_tips(db.as_ref(), today)?);
-    tips.extend(right_size_tips(db.as_ref(), today)?);
+    tips.extend(right_size_tips(db.as_ref(), today, pricing)?);
     tips.extend(outlier_tips(db.as_ref(), today)?);
     tips.extend(waste_tips(db.as_ref(), today)?);
     tips.extend(stuck_loop_tips(db.as_ref())?);
@@ -674,6 +689,36 @@ pub fn all_tips<P: AsRef<Path>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_size_uses_the_price_table() {
+        let f = tempfile::NamedTempFile::new().unwrap();
+        crate::db::init_db(f.path()).unwrap();
+        let c = Connection::open(f.path()).unwrap();
+        for i in 0..20 {
+            c.execute(
+                "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, model, \
+                 input_tokens, output_tokens, cache_create_1h_tokens) \
+                 VALUES (?, 's', 'p', 'assistant', '2026-12-01T10:00:00Z', ?, 100000, 100, 0)",
+                rusqlite::params![
+                    format!("m{i}"),
+                    if i < 10 {
+                        "claude-opus-4-7"
+                    } else {
+                        "claude-opus-5-6"
+                    }
+                ],
+            )
+            .unwrap();
+        }
+        let pricing = Pricing::embedded();
+        let tips = right_size_tips(f.path(), "2026-12-02T00:00:00", &pricing).unwrap();
+        // 1M input tokens at $5 and 1M at $4, against 2M at the $3 of Sonnet.
+        assert_eq!(tips.len(), 1);
+        let cents = |k: &str| tips[0].extras[k].as_i64().unwrap();
+        assert_eq!((cents("count"), cents("savings")), (20, 301));
+        assert_eq!((cents("api_opus"), cents("api_sonnet")), (905, 603));
+    }
 
     #[test]
     fn project_cwd_is_the_latest_non_empty_one() {

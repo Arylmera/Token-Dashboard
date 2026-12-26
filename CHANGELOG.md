@@ -29,6 +29,8 @@ human-curated highlights.
   sessions, prompts, tags, budgets, alerts, tips and exports. The
   `TOKEN_DASHBOARD_PRICING` file also reaches the budget, burn-rate, anomaly
   and tool-cost reports.
+- The right-size tip computes its savings from the price table, not from old
+  fixed prices that made them about 3.5 times too high.
 
 ## [5.1.14] - 2026-12-25
 
