@@ -75,6 +75,15 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libsoup-3.0-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # Same reason as in the clippy job: tauri-build needs frontend/dist.
+      - name: Build frontend bundle
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
       # cache-bin: false skips caching $CARGO_HOME/bin. Without this, a
       # stale cache from a prior failed run can overwrite the freshly
       # installed rustup shims on macos-14 with a bare rustup-init binary,
@@ -82,10 +91,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: "false"
-      # Skip the tauri shell on linux/mac in test pass — only the core +
-      # cli need verification here. The desktop bundle is exercised by
-      # the release workflow, where signed/notarised builds matter.
-      - run: cargo test -p token-dashboard-core -p token-dashboard-cli
+      # All four crates, the tauri shell's unit tests included. The desktop
+      # bundle itself is exercised by the release workflow, where
+      # signed/notarised builds matter.
+      - run: cargo test --workspace
 
   deny:
     name: cargo-deny (advisories, licenses, sources)
