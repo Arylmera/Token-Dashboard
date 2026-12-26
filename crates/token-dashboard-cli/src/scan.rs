@@ -1,50 +1,12 @@
-#![allow(unused_imports)]
-// Auto-split from lib.rs during Phase 3 refactor.
-#![allow(clippy::module_inception)]
-
-use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse, Json,
-    },
-    routing::{get, post},
-    Router,
-};
-use futures::stream::{Stream, StreamExt};
-use serde::{Deserialize, Serialize};
-use token_dashboard_core::sources as src;
-use token_dashboard_core::tips::{all_tips, Tip};
-use token_dashboard_core::{
-    compute_limits, cost_for,
-    limits::LimitsSnapshot,
-    list_sources, preferences,
-    queries::{
-        add_session_tag, all_tags, daily_token_breakdown, dismiss_tip, expensive_prompts,
-        first_prompts, get_plan, hourly_breakdown, model_breakdown, normalise_tag, overview_totals,
-        phase_split, project_summary, recent_sessions, remove_session_tag, session_model_usage,
-        session_tags, session_turns, set_plan, skill_breakdown, tag_aggregates, tag_session_counts,
-        tool_token_breakdown, DailyRow, ExpensivePromptRow, ModelRow, OverviewTotals, ProjectRow,
-        SessionRow, SessionTurn, SkillRow, TagRow, ToolRow,
-    },
-    scan_dir, Pricing, ScanStats, Source, Usage,
-};
-use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
+use axum::{extract::State, response::Json};
+use serde::Serialize;
+use token_dashboard_core::{budget_alerts::AlertResult, scan_dir, ScanStats, Unread};
 
-use crate::errors::{blocking, blocking_unit, ApiError};
-use crate::state::{AppState, RangeQs};
-use crate::util::{
-    clamp_limit, current_iso_z, days_to_ymd, deserialize_double_option, pragma_columns,
-    pragma_columns_attached, push_csv_row, round4, round6, tempfile_path, unix_compact_stamp,
-    MAX_UPLOAD_BYTES,
-};
+use crate::errors::ApiError;
+use crate::state::AppState;
 
 use crate::oauth::maybe_activity_oauth_sync;
 
@@ -59,6 +21,7 @@ pub(crate) struct ScanResponse {
     pub(crate) models: Vec<String>,
     pub(crate) min_ts: Option<String>,
     pub(crate) max_ts: Option<String>,
+    pub(crate) unread: Vec<Unread>,
 }
 
 impl From<ScanStats> for ScanResponse {
@@ -73,6 +36,7 @@ impl From<ScanStats> for ScanResponse {
             models: s.models,
             min_ts: s.min_ts,
             max_ts: s.max_ts,
+            unread: s.unread,
         }
     }
 }
@@ -84,33 +48,56 @@ pub(crate) async fn scan(State(s): State<AppState>) -> Result<Json<ScanResponse>
     Ok(Json(stats.into()))
 }
 
+/// Names shown in the message; the rest is a number.
+const UNREAD_NAMED: usize = 3;
+
+/// What the page says about the transcripts that a scan skipped.
+fn unread_message(unread: &[Unread]) -> Option<String> {
+    let mut names: Vec<String> = unread
+        .iter()
+        .map(|u| format!("{} ({})", u.path.display(), u.error))
+        .collect();
+    // The order of a scan is not fixed, and a new text is a new message.
+    names.sort();
+    let (count, plural) = match names.len() {
+        0 => return None,
+        1 => (1, ""),
+        n => (n, "s"),
+    };
+    names.truncate(UNREAD_NAMED);
+    if count > UNREAD_NAMED {
+        names.push(format!("and {} more", count - UNREAD_NAMED));
+    }
+    Some(format!(
+        "{count} transcript{plural} could not be read; the next scan tries again: {}",
+        names.join(", ")
+    ))
+}
+
 /// Track whether scanning is healthy and publish the transitions, so a
 /// failing scan reaches the user instead of only the log. Scans are
 /// unattended: without this the dashboard keeps serving whatever it
 /// ingested last, looking merely quiet rather than broken. Only edges
 /// are published (`message` set on breakage, `null` on recovery) — a
-/// scan that keeps failing every tick shouldn't spam the bus.
+/// scan that keeps failing every tick shouldn't spam the bus. A scan that
+/// skipped transcripts counts as broken here, and its rows are stored.
 async fn publish_scan_health(
     s: &AppState,
     outcome: Result<ScanStats, String>,
 ) -> Result<ScanStats, String> {
+    let error = match &outcome {
+        Ok(stats) => unread_message(&stats.unread),
+        Err(e) => Some(e.clone()),
+    };
     let mut last = s.scan_error.lock().await;
-    match &outcome {
-        Ok(_) => {
-            if last.take().is_some() {
-                let _ = s
-                    .events
-                    .send(serde_json::json!({"type": "scan_error", "message": null}));
-            }
+    if *last != error {
+        if let (Ok(_), Some(e)) = (&outcome, &error) {
+            tracing::warn!("{e}");
         }
-        Err(e) => {
-            if last.as_deref() != Some(e.as_str()) {
-                *last = Some(e.clone());
-                let _ = s
-                    .events
-                    .send(serde_json::json!({"type": "scan_error", "message": e}));
-            }
-        }
+        let _ = s
+            .events
+            .send(serde_json::json!({"type": "scan_error", "message": error}));
+        *last = error;
     }
     outcome
 }
@@ -120,7 +107,8 @@ async fn publish_scan_health(
 /// uses to decide which endpoints to refetch. Shared between the
 /// `/api/scan` route and the periodic background loop so both code paths
 /// emit identical events. `paths` limits the scan to those files (the
-/// watcher's changed set); `None` walks the whole projects directory.
+/// watcher's changed set) and those the last scan could not read; `None`
+/// walks the whole projects directory.
 pub(crate) async fn run_scan_and_broadcast(
     s: AppState,
     paths: Option<Vec<PathBuf>>,
@@ -130,8 +118,18 @@ pub(crate) async fn run_scan_and_broadcast(
     let lock = s.scan_lock.clone();
     let outcome = {
         // One scan at a time, whichever path asked for it.
-        let _guard = lock.lock().await;
-        tokio::task::spawn_blocking(move || {
+        let mut unread = lock.lock().await;
+        let paths = paths.map(|mut p| {
+            p.extend(
+                unread
+                    .iter()
+                    .filter(|u| !p.contains(u))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            p
+        });
+        let result = tokio::task::spawn_blocking(move || {
             crate::errors::background_priority();
             match paths {
                 Some(p) => token_dashboard_core::scan_paths(proj.as_ref(), db.as_ref(), &p),
@@ -140,16 +138,17 @@ pub(crate) async fn run_scan_and_broadcast(
         })
         .await
         .map_err(|e| format!("join: {e}"))
-        .and_then(|r| r.map_err(|e| format!("scan: {e}")))
+        .and_then(|r| r.map_err(|e| format!("scan: {e}")));
+        if let Ok(stats) = &result {
+            *unread = stats.unread.iter().map(|u| u.path.clone()).collect();
+        }
+        result
     };
     let stats = publish_scan_health(&s, outcome).await?;
-    // Only announce when the scan actually ingested rows. The background
-    // loop ticks every 10s; emitting unconditionally made every connected
-    // frontend refetch its entire endpoint registry every tick even when the
-    // user generated no new transcripts. SSE liveness is held up by the
-    // server's 15s keep-alive ping (see sse.rs), not this event, and when
-    // idle neither usage nor limits change (countdowns tick client-side), so
-    // skipping the refetch is safe. Best-effort: failure means no listeners.
+    // `scan_complete` makes every open page refetch its reports, so it goes out
+    // only when the scan stored rows. An idle scan sends `scan_idle`: nothing to
+    // fetch, but the page knows that its figures are still current (the 15s
+    // keep-alive of sse.rs is invisible to it). Failure means no listeners.
     if stats.messages > 0 || stats.tools > 0 {
         let _ = s.events.send(serde_json::json!({
             "type": "scan_complete",
@@ -161,53 +160,70 @@ pub(crate) async fn run_scan_and_broadcast(
             "days": stats.days,
             "models": stats.models,
         }));
+    } else {
+        let _ = s.events.send(serde_json::json!({"type": "scan_idle"}));
     }
+    // A task of its own: `/api/scan` drops this future when its client leaves,
+    // and a threshold stored as fired without its event would never alert.
+    let _ = tokio::spawn(after_scan(s, stats.clone())).await;
+    Ok(stats)
+}
+
+/// One event per window with newly crossed thresholds; false when nobody listens.
+fn send_alerts(s: &AppState, r: &AlertResult) -> bool {
+    let mut events = Vec::new();
+    if !r.newly_crossed.is_empty() {
+        events.push(serde_json::json!({
+            "type": "budget_alert",
+            "window": "monthly",
+            "mtd_cost_usd": r.mtd_cost_usd,
+            "monthly_budget_usd": r.monthly_budget_usd,
+            "percent": r.percent,
+            "newly_crossed": r.newly_crossed,
+            "month": r.month,
+        }));
+    }
+    if !r.newly_crossed_weekly.is_empty() {
+        events.push(serde_json::json!({
+            "type": "budget_alert",
+            "window": "weekly",
+            "plan": r.plan,
+            "percent": r.weekly_percent,
+            "resets_at": r.weekly_resets_at,
+            "newly_crossed": r.newly_crossed_weekly,
+        }));
+    }
+    if !r.newly_crossed_5h.is_empty() {
+        events.push(serde_json::json!({
+            "type": "budget_alert",
+            "window": "five_hour",
+            "plan": r.plan,
+            "percent": r.five_hour_percent,
+            "resets_at": r.five_hour_resets_at,
+            "newly_crossed": r.newly_crossed_5h,
+        }));
+    }
+    events.into_iter().all(|e| s.events.send(e).is_ok())
+}
+
+/// Budget alerts, then the limits refresh, after a scan that succeeded.
+async fn after_scan(s: AppState, stats: ScanStats) {
     // Best-effort budget-threshold check. Failure must not abort the scan path.
-    // `check` persists the fired state internally so subsequent calls won't re-fire
-    // already-crossed thresholds within the same month.
-    if let Ok(result) = token_dashboard_core::budget_alerts::check(s.db_path.as_ref()) {
-        if !result.newly_crossed.is_empty() {
-            let _ = s.events.send(serde_json::json!({
-                "type": "budget_alert",
-                "window": "monthly",
-                "mtd_cost_usd": result.mtd_cost_usd,
-                "monthly_budget_usd": result.monthly_budget_usd,
-                "percent": result.percent,
-                "newly_crossed": result.newly_crossed,
-                "month": result.month,
-            }));
-        }
-        if !result.newly_crossed_weekly.is_empty() {
-            let _ = s.events.send(serde_json::json!({
-                "type": "budget_alert",
-                "window": "weekly",
-                "plan": result.plan,
-                "percent": result.weekly_percent,
-                "resets_at": result.weekly_resets_at,
-                "newly_crossed": result.newly_crossed_weekly,
-            }));
-        }
-        if !result.newly_crossed_5h.is_empty() {
-            let _ = s.events.send(serde_json::json!({
-                "type": "budget_alert",
-                "window": "five_hour",
-                "plan": result.plan,
-                "percent": result.five_hour_percent,
-                "resets_at": result.five_hour_resets_at,
-                "newly_crossed": result.newly_crossed_5h,
-            }));
-        }
-    }
+    // `check` stores a threshold as fired once its event is on the bus, so later
+    // calls won't re-fire it within the same window.
+    // SQLite work, so it stays off the async workers like the scan itself.
+    let state = s.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let db = state.db_path.as_ref();
+        let pricing = token_dashboard_core::pricing::effective(db, &state.pricing)?;
+        token_dashboard_core::budget_alerts::check(db, &pricing, |r| send_alerts(&state, r))
+    })
+    .await;
     // When the OAuth limits source is active, piggy-back on the
     // activity signal from the scan to refresh the rate-limit headers
     // — but throttle so a chatty session doesn't burn a Haiku token
     // per message. Runs detached; failures stay quiet (see helper).
-    let stats_for_hook = stats.clone();
-    let state_for_hook = s.clone();
-    tokio::spawn(async move {
-        maybe_activity_oauth_sync(state_for_hook, stats_for_hook).await;
-    });
-    Ok(stats)
+    tokio::spawn(maybe_activity_oauth_sync(s, stats));
 }
 
 /// Run one scan at startup, before anything can serve `/api/*`.
@@ -288,5 +304,152 @@ mod tests {
 
         let _ = publish_scan_health(&s, Ok(ScanStats::default())).await;
         assert!(rx.try_recv().is_err(), "healthy scans stay quiet");
+    }
+
+    /// Nobody can open the file until the guard is dropped.
+    #[cfg(windows)]
+    fn block(path: &std::path::Path) -> impl Sized {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true).share_mode(0).open(path).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn block(path: &std::path::Path) -> impl Sized {
+        use std::os::unix::fs::PermissionsExt;
+        struct Closed(PathBuf);
+        impl Drop for Closed {
+            fn drop(&mut self) {
+                std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Closed(path.to_path_buf())
+    }
+
+    /// The page hears of a transcript that cannot be read, with its name, and
+    /// gets the figures of the others. The watcher's scan of another file does
+    /// not take the message back: it tries the skipped file again first.
+    #[tokio::test]
+    async fn a_skipped_transcript_is_reported_until_it_is_read() {
+        let s = state();
+        let db = s.db_path.clone();
+        let dir = s.projects_dir.join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        token_dashboard_core::init_db(db.as_ref()).unwrap();
+        // The default source would call Anthropic after the scan.
+        token_dashboard_core::preferences::set_limits_source(db.as_ref(), "jsonl").unwrap();
+        let file = |name: &str| dir.join(format!("{name}.jsonl"));
+        for name in ["a", "b", "c"] {
+            let line = serde_json::json!({
+                "type": "assistant", "uuid": name, "sessionId": name,
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": { "id": name, "model": "claude-opus-5-6", "content": [],
+                             "usage": { "input_tokens": 1, "output_tokens": 1 } }
+            });
+            std::fs::write(file(name), format!("{line}\n")).unwrap();
+        }
+        let guard = block(&file("a"));
+        if std::fs::File::open(file("a")).is_ok() {
+            return; // root can read every file
+        }
+        let mut rx = s.events.subscribe();
+        let watcher = |name: &str| run_scan_and_broadcast(s.clone(), Some(vec![file(name)]));
+
+        let stats = watcher("b").await.unwrap();
+        assert_eq!(stats.messages, 1);
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_complete");
+        assert!(rx.try_recv().is_err(), "nothing failed yet");
+
+        let stats = run_scan_and_broadcast(s.clone(), None).await.unwrap();
+        assert_eq!(stats.messages, 1, "c is read although a is not");
+        let ev = rx.try_recv().unwrap();
+        assert_eq!(ev["type"], "scan_error");
+        let message = ev["message"].as_str().unwrap();
+        assert!(message.contains("a.jsonl"), "{message}");
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_complete");
+
+        watcher("b").await.unwrap();
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_idle");
+        assert!(rx.try_recv().is_err(), "still skipped: no new message");
+
+        drop(guard);
+        assert_eq!(watcher("b").await.unwrap().messages, 1);
+        let ev = rx.try_recv().unwrap();
+        assert_eq!(ev["type"], "scan_error");
+        assert!(ev["message"].is_null());
+    }
+
+    #[test]
+    fn many_skipped_transcripts_make_a_short_message() {
+        let skipped = |n: usize| -> Vec<Unread> {
+            (0..n)
+                .rev()
+                .map(|i| Unread {
+                    path: PathBuf::from(format!("{i}.jsonl")),
+                    error: "locked".into(),
+                })
+                .collect()
+        };
+        assert_eq!(unread_message(&skipped(0)), None);
+        assert_eq!(
+            unread_message(&skipped(1)).unwrap(),
+            "1 transcript could not be read; the next scan tries again: 0.jsonl (locked)"
+        );
+        let many = unread_message(&skipped(5)).unwrap();
+        assert!(many.starts_with("5 transcripts could not be read"));
+        let end = ": 0.jsonl (locked), 1.jsonl (locked), 2.jsonl (locked), and 2 more";
+        assert!(many.ends_with(end), "{many}");
+    }
+
+    #[tokio::test]
+    async fn an_idle_scan_says_that_it_ran() {
+        let s = state();
+        std::fs::create_dir_all(s.db_path.parent().unwrap()).unwrap();
+        token_dashboard_core::init_db(s.db_path.as_ref()).unwrap();
+        let mut rx = s.events.subscribe();
+        run_scan_and_broadcast(s, None).await.unwrap();
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_idle");
+    }
+
+    /// `/api/scan` drops the scan future when its client leaves. The check
+    /// stores a threshold as fired, so its event must go out all the same.
+    #[tokio::test]
+    async fn a_dropped_scan_still_sends_its_budget_alert() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("t.db");
+        let projects = tmp.path().join("projects");
+        std::fs::create_dir_all(projects.join("p")).unwrap();
+        token_dashboard_core::init_db(&db).unwrap();
+        // The default source would call Anthropic after the scan.
+        token_dashboard_core::preferences::set_limits_source(&db, "jsonl").unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO plan (k, v) VALUES ('budget_monthly_usd', '0.01')",
+            [],
+        )
+        .unwrap();
+        let now: String = conn
+            .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let line = serde_json::json!({
+            "type": "assistant", "uuid": "a1", "sessionId": "s1", "timestamp": now,
+            "message": { "id": "m1", "model": "claude-opus-4-7", "content": [],
+                         "usage": { "input_tokens": 10, "output_tokens": 1_000_000 } }
+        });
+        std::fs::write(projects.join("p").join("s1.jsonl"), format!("{line}\n")).unwrap();
+
+        let s = AppState::new(db, Pricing::embedded(), projects);
+        let mut rx = s.events.subscribe();
+        let scan = tokio::spawn(run_scan_and_broadcast(s.clone(), None));
+        let wait = Duration::from_secs(10);
+        // Sent just before the check, and nothing awaits between the two.
+        let ev = tokio::time::timeout(wait, rx.recv()).await.unwrap();
+        assert_eq!(ev.unwrap()["type"], "scan_complete");
+        scan.abort();
+        let ev = tokio::time::timeout(wait, rx.recv()).await;
+        assert_eq!(ev.expect("alert sent").unwrap()["type"], "budget_alert");
     }
 }

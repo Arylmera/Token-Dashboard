@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyWatch, sessionsStore, clearSession } from "./session-store.js";
+import { applyWatch, sessionsStore, clearSession, metasStore, refreshMetas } from "./session-store.js";
 import { MAX_TURN_CHARS } from "../lib/truncate.js";
 
 const SID = "trunc-1";
@@ -130,4 +130,28 @@ test("MAX_LIVE_SESSIONS: is a small absolute bound", () => {
   // The prune tests above size their floods FROM the constant, so they stay
   // green at any cap. This is the assertion that actually bounds retention.
   assert.ok(MAX_LIVE_SESSIONS <= 32, `cap must stay small, got ${MAX_LIVE_SESSIONS}`);
+});
+
+test("refreshMetas runs one walk at a time and starts afresh after it", async () => {
+  const pending = [];
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: () => new Promise((done) => pending.push(done)) } };
+  const until = async (n) => { while (pending.length < n) await new Promise((r) => setTimeout(r, 1)); };
+  try {
+    const first = refreshMetas();
+    const second = refreshMetas();
+    await until(1);
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(pending.length, 1, "the second call shares the first walk");
+    pending[0]([{ id: "a" }]);
+    await Promise.all([first, second]);
+    assert.deepEqual([...metasStore.get().keys()], ["a"]);
+
+    const third = refreshMetas();
+    await until(2);
+    pending[1]([{ id: "b" }]);
+    await third;
+    assert.deepEqual([...metasStore.get().keys()], ["b"]);
+  } finally {
+    delete globalThis.window;
+  }
 });

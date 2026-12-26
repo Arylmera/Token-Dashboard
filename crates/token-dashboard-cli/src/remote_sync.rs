@@ -13,7 +13,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use token_dashboard_core::remote_sources;
+use token_dashboard_core::remote_sources::{self, RemoteSource};
 use token_dashboard_core::sync_snapshot::{merge, MergeStats, Snapshot};
 
 use crate::state::AppState;
@@ -32,22 +32,20 @@ pub fn pull_remote_once(db: &Path, id: i64) -> Result<MergeStats, String> {
     if !row.enabled {
         return Err("remote source disabled".to_string());
     }
+    let result = pull(db, &row);
+    let _ = remote_sources::stamp_sync(db, id, result.as_ref().err().map(String::as_str));
+    result
+}
+
+fn pull(db: &Path, row: &RemoteSource) -> Result<MergeStats, String> {
     let url = format!("{}/api/sync/snapshot", row.base_url.trim_end_matches('/'));
     let mut req = ureq::get(&url).timeout(Duration::from_secs(60));
     if let Some(bearer) = row.bearer.as_deref() {
         req = req.set("Authorization", &format!("Bearer {}", bearer));
     }
-    let snap: Snapshot = match req.call() {
-        Ok(resp) => resp.into_json().map_err(|e| e.to_string())?,
-        Err(e) => {
-            let msg = e.to_string();
-            let _ = remote_sources::stamp_sync(db, id, Some(&msg));
-            return Err(msg);
-        }
-    };
-    let stats = merge(db, &snap).map_err(|e| e.to_string())?;
-    let _ = remote_sources::stamp_sync(db, id, None);
-    Ok(stats)
+    let resp = req.call().map_err(|e| e.to_string())?;
+    let snap: Snapshot = resp.into_json().map_err(|e| e.to_string())?;
+    merge(db, &snap).map_err(|e| e.to_string())
 }
 
 /// Pull every enabled remote source once. Errors on individual sources
@@ -125,7 +123,6 @@ mod tests {
     use super::*;
     use rusqlite::params;
     use std::net::SocketAddr;
-    use std::sync::Arc;
     use tempfile::TempDir;
     use token_dashboard_core::init_db;
 
@@ -218,7 +215,26 @@ mod tests {
         assert!(stamped.last_error.is_some(), "error must be stamped");
 
         std::env::remove_var("TOKEN_DASHBOARD_SYNC_TOKEN");
-        let _ = Arc::new(()); // suppress unused warning if added later
+    }
+
+    /// The host answers, but not with a snapshot: Settings must not keep "ok".
+    #[tokio::test]
+    async fn an_unreadable_answer_is_stamped_as_an_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(|| async { "<html>sign in</html>" });
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let (_tmp, db) = fresh_db();
+        let row = remote_sources::add(&db, "portal", &url, None).unwrap();
+        let pull = {
+            let db = db.clone();
+            tokio::task::spawn_blocking(move || pull_remote_once(&db, row.id))
+        };
+        let err = pull.await.unwrap().unwrap_err();
+        let stamped = remote_sources::get(&db, row.id).unwrap().unwrap();
+        assert_eq!(stamped.last_error, Some(err));
     }
 
     /// `pull_all_enabled` aggregates every enabled source. A disabled

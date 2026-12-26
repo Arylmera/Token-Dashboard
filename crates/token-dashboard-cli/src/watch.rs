@@ -1,6 +1,6 @@
 //! Filesystem-driven scan trigger.
 //!
-//! The periodic loop in `scan.rs` bounds staleness to one tick (10s); this
+//! The periodic loop in `scan.rs` bounds staleness to one tick (120s); this
 //! watcher collapses it to the debounce window by reacting to writes in
 //! `~/.claude/projects` as they land. Claude Code appends to the active
 //! session's `.jsonl` on every turn, so a prompt reaching the dashboard no
@@ -110,6 +110,8 @@ mod tests {
         let proj = projects.join("C--work-sample");
         std::fs::create_dir_all(&proj).unwrap();
         token_dashboard_core::init_db(&db).unwrap();
+        // The default source would call Anthropic after the scan.
+        token_dashboard_core::preferences::set_limits_source(&db, "jsonl").unwrap();
 
         let state = AppState::new(
             db.clone(),

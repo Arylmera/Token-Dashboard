@@ -61,23 +61,26 @@ pub fn canonical_project_key(slug: &str) -> String {
 
 /// MTD allocations sorted by descending cost. Projects with a cap but no
 /// spend this month are still included so the UI can render the empty bar.
-pub fn allocations<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<ProjectAllocation>> {
+pub fn allocations<P: AsRef<Path>>(
+    db: P,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<ProjectAllocation>> {
     let db = db.as_ref();
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     let caps: HashMap<String, f64> = preferences::list_project_budgets(db)?.into_iter().collect();
 
     let mut stmt = conn.prepare(
-        "SELECT COALESCE(project_slug, '(none)') AS slug, model, \
+        // usage_hourly: same sums as messages, a fraction of the rows.
+        "SELECT project_slug AS slug, NULLIF(model, '') AS m, \
                 COALESCE(SUM(input_tokens), 0), \
                 COALESCE(SUM(output_tokens), 0), \
                 COALESCE(SUM(cache_read_tokens), 0), \
                 COALESCE(SUM(cache_create_5m_tokens), 0), \
                 COALESCE(SUM(cache_create_1h_tokens), 0) \
-         FROM messages \
+         FROM usage_hourly \
          WHERE type = 'assistant' \
-           AND substr(timestamp, 1, 10) >= strftime('%Y-%m-01', 'now') \
-         GROUP BY slug, model",
+           AND hour >= strftime('%Y-%m-01', 'now') \
+         GROUP BY slug, m",
     )?;
 
     // Group raw (slug, cost, tokens) records by canonical key.
@@ -140,7 +143,7 @@ pub fn allocations<P: AsRef<Path>>(db: P) -> rusqlite::Result<Vec<ProjectAllocat
             cache_create_1h_tokens: c1,
         };
         let cost = match model.as_deref() {
-            Some(m) => cost_for(m, &usage, &pricing).usd.unwrap_or(0.0),
+            Some(m) => cost_for(m, &usage, pricing).usd.unwrap_or(0.0),
             None => 0.0,
         };
         let group = touch(&mut by_canonical, &slug);
@@ -233,7 +236,7 @@ mod tests {
         insert_assistant(&conn, "b1", "beta", "claude-opus-4-7", 2_000_000);
         insert_assistant(&conn, "b2", "beta", "claude-opus-4-7", 1_000_000);
         drop(conn);
-        let rows = allocations(f.path()).unwrap();
+        let rows = allocations(f.path(), &Pricing::embedded()).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].project_slug, "beta", "highest spend first");
         assert!(rows[0].mtd_cost_usd > rows[1].mtd_cost_usd);
@@ -256,7 +259,7 @@ mod tests {
         .usd
         .unwrap();
         preferences::set_project_budget(f.path(), "alpha", Some(per_m * 4.0)).unwrap();
-        let rows = allocations(f.path()).unwrap();
+        let rows = allocations(f.path(), &Pricing::embedded()).unwrap();
         let alpha = rows.iter().find(|r| r.project_slug == "alpha").unwrap();
         assert!(alpha.cap_usd.is_some());
         let pct = alpha.percent.unwrap();
@@ -270,7 +273,7 @@ mod tests {
     fn capped_project_with_zero_spend_is_included() {
         let f = fresh_db();
         preferences::set_project_budget(f.path(), "ghost", Some(50.0)).unwrap();
-        let rows = allocations(f.path()).unwrap();
+        let rows = allocations(f.path(), &Pricing::embedded()).unwrap();
         let ghost = rows.iter().find(|r| r.project_slug == "ghost").unwrap();
         assert_eq!(ghost.mtd_cost_usd, 0.0);
         assert_eq!(ghost.percent, Some(0.0));
@@ -309,7 +312,7 @@ mod tests {
             1_000_000,
         );
         drop(conn);
-        let rows = allocations(f.path()).unwrap();
+        let rows = allocations(f.path(), &Pricing::embedded()).unwrap();
         let td = rows
             .iter()
             .find(|r| r.project_slug == "token-dashboard")
@@ -339,7 +342,7 @@ mod tests {
             Some(1000.0),
         )
         .unwrap();
-        let rows = allocations(f.path()).unwrap();
+        let rows = allocations(f.path(), &Pricing::embedded()).unwrap();
         let td = rows
             .iter()
             .find(|r| r.project_slug == "token-dashboard")

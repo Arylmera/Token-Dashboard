@@ -42,7 +42,6 @@ export const THEMES = [
 // The three "special" themes layer fonts + an animated ambient canvas on top
 // of the token contract. The shell keys ambient/banner/HUD behaviour off this.
 export const SPECIAL_THEME_IDS = new Set(["terminal", "cockpit", "grimdark"]);
-export const themeClassFromIndex = (idx) => THEMES[idx]?.cls || "";
 
 const THEME_KEY = "td.theme.v2";
 

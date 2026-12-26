@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizePath, basename, dirname } from "./path.js";
+import { normalizePath, basename, dirname, joinPath } from "./path.js";
 
 test("normalizePath: rewrites Windows separators", () => {
   assert.equal(normalizePath("C:\\Users\\x\\proj"), "C:/Users/x/proj");
@@ -32,4 +32,14 @@ test("dirname: normalizes Windows separators", () => {
 test("dirname: returns the whole path when there is no parent", () => {
   assert.equal(dirname("a.ts"), "a.ts");
   assert.equal(dirname("/top"), "/top");
+});
+
+test("joinPath: uses the separator of the base folder", () => {
+  assert.equal(joinPath("/home/x/vault", "a/b.md"), "/home/x/vault/a/b.md");
+  assert.equal(joinPath("C:\\vault", "a/b.md"), "C:\\vault\\a\\b.md");
+  assert.equal(joinPath("C:/vault/", "a/b.md"), "C:/vault/a/b.md");
+  assert.equal(joinPath("/", "a.md"), "/a.md");
+});
+test("joinPath: a backslash in a POSIX name is kept", () => {
+  assert.equal(joinPath("/home/x/v\\1", "a.md"), "/home/x/v\\1/a.md");
 });

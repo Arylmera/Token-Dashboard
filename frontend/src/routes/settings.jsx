@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { D } from "../data-store.js";
+import { D, liveLimitsOn } from "../data-store.js";
 import { SettingsGroup } from "./settings/atoms.jsx";
 import { ThemeCard } from "./settings/theme-card.jsx";
 import { PlanCard, PricingTable } from "./settings/plan-card.jsx";
@@ -21,7 +21,8 @@ import { LevelCard } from "./settings/level-card.jsx";
 export const Settings = ({ themeIdx, onPickTheme }) => {
   const [plan, setPlan] = useState((D.plan && D.plan.plan) || "api");
   const [saving, setSaving] = useState(false);
-  const [limitsEnabled, setLimitsEnabled] = useState(false);
+  // null until the server answered: "off" makes BadgeCard drop a 5h or weekly choice.
+  const [limitsEnabled, setLimitsEnabled] = useState(null);
   const [limitsSaving, setLimitsSaving] = useState(false);
   const [limitsLoaded, setLimitsLoaded] = useState(false);
   const [level, setLevel] = useState(1);
@@ -33,10 +34,10 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
   useEffect(() => {
     let cancelled = false;
     fetch("/api/preferences")
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled || !d) return;
-        if (typeof d.limits_enabled === "boolean") setLimitsEnabled(d.limits_enabled);
+        setLimitsEnabled(liveLimitsOn(d));
         if (d.power_level != null) setLevel(clampLevel(d.power_level));
         if (typeof d.multi_provider_enabled === "boolean") setMultiProviderEnabled(d.multi_provider_enabled);
       })
@@ -80,15 +81,15 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
     setLimitsEnabled(next);
     setLimitsSaving(true);
     try {
-      // Enabling implicitly selects the OAuth source — it's the only
-      // path the UI exposes now. Persist both keys in one POST so the
-      // backend's compute_limits dispatch sees a consistent state.
+      // The switch is the user's consent to call Anthropic, so it always
+      // sets the source too. Both keys go in one POST: the backend never
+      // sees one without the other.
       await fetch("/api/preferences", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           limits_enabled: next,
-          ...(next ? { limits_source: "oauth" } : {}),
+          limits_source: next ? "oauth" : "jsonl",
         }),
       });
       if (window.RELOAD_STATIC) window.RELOAD_STATIC();
@@ -130,7 +131,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
         <PlanCard plan={plan} saving={saving} onPick={onPick} />
         {plan === "api" && <BudgetCard />}
         <LimitsCard
-          enabled={limitsEnabled}
+          enabled={!!limitsEnabled}
           onChange={onToggleLimits}
           loaded={limitsLoaded}
           saving={limitsSaving}

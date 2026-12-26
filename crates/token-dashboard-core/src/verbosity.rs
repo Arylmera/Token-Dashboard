@@ -21,12 +21,24 @@ pub struct WastedPrompt {
 }
 
 pub fn worst(conn: &Connection, min_chars: u32, top: u32) -> rusqlite::Result<Vec<WastedPrompt>> {
+    // Each prompt goes with the first answer after it, as in
+    // `queries::expensive_prompts`: the answer's `parent_uuid` often names a
+    // line that the scanner replaced.
     let mut stmt = conn.prepare(
         "SELECT u.session_id, u.timestamp, u.prompt_chars, u.prompt_text, \
                 a.model, a.output_tokens \
-         FROM messages u \
-         JOIN messages a NOT INDEXED ON a.parent_uuid = u.uuid AND a.type = 'assistant' \
-         WHERE u.type = 'user' AND u.prompt_chars >= ?1 \
+         FROM messages u INDEXED BY idx_messages_prompts \
+         CROSS JOIN messages a INDEXED BY idx_messages_usage \
+            ON a.type = 'assistant' \
+           AND a.session_id = u.session_id \
+           AND a.is_sidechain = u.is_sidechain \
+           AND a.timestamp = ( \
+                 SELECT MIN(a2.timestamp) FROM messages a2 \
+                  WHERE a2.session_id = u.session_id \
+                    AND a2.type = 'assistant' \
+                    AND a2.is_sidechain = u.is_sidechain \
+                    AND a2.timestamp > u.timestamp) \
+         WHERE u.type = 'user' AND u.prompt_text IS NOT NULL AND u.prompt_chars >= ?1 \
          ORDER BY (CAST(u.prompt_chars AS REAL) / MAX(a.output_tokens, 1)) DESC \
          LIMIT ?2",
     )?;
@@ -115,6 +127,33 @@ mod tests {
         assert!(rows[0].ratio >= 200.0);
         assert_eq!(rows[0].output_tokens, 5);
         assert_eq!(rows[0].model.as_deref(), Some("claude-opus-4-7"));
+    }
+
+    /// The answer's first line named the prompt as its parent; the scanner
+    /// kept a later line, whose parent is that first line.
+    #[test]
+    fn finds_the_answer_when_its_first_line_was_replaced() {
+        let f = fresh_db();
+        let c = Connection::open(f.path()).unwrap();
+        seed(&c);
+        c.execute(
+            "UPDATE messages SET parent_uuid = 'gone' WHERE uuid = 'a1'",
+            [],
+        )
+        .unwrap();
+        // A later answer and a subagent's answer are not the reply.
+        c.execute(
+            "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, is_sidechain, output_tokens) \
+             VALUES ('a2','s1','p1','assistant','2026-05-20T10:00:09Z',0,900), \
+                    ('b1','s1','p1','assistant','2026-05-20T10:00:00.5Z',1,900)",
+            [],
+        )
+        .unwrap();
+        let rows = worst(&c, 100, 10).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.output_tokens).collect::<Vec<_>>(),
+            [5]
+        );
     }
 
     #[test]

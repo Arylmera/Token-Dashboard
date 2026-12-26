@@ -13,10 +13,11 @@
 //!   opens. Monthly USD alerts are suppressed.
 //!
 //! Mutes are honoured immediately and apply across all three windows.
-//! The OS-notification side is wired through the SSE bus in `scan.rs`;
-//! the in-app banner reads `newly_crossed*` from `/api/budget-alerts`.
+//! Only the scan path calls [`check`], which sends the alert and then records
+//! it. `/api/budget-alerts` reads [`status`], which records nothing.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -120,6 +121,25 @@ pub fn get_config<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertsConfig> {
     }
 }
 
+/// Held from reading the config to writing it back: two checks, or a check and
+/// a settings change, would otherwise undo each other.
+fn lock_config() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Change the persisted config in one step.
+pub fn update_config<P: AsRef<Path>>(
+    db: P,
+    change: impl FnOnce(&mut AlertsConfig),
+) -> rusqlite::Result<AlertsConfig> {
+    let _guard = lock_config();
+    let mut cfg = get_config(db.as_ref())?;
+    change(&mut cfg);
+    set_config(db, &cfg)?;
+    Ok(cfg)
+}
+
 /// Persist the alerts config.
 pub fn set_config<P: AsRef<Path>>(db: P, cfg: &AlertsConfig) -> rusqlite::Result<()> {
     let c = open_ro(db)?;
@@ -131,13 +151,39 @@ pub fn set_config<P: AsRef<Path>>(db: P, cfg: &AlertsConfig) -> rusqlite::Result
     Ok(())
 }
 
-/// Check whichever alert regime is active for the current plan, flag any
-/// newly-crossed thresholds, and persist updated state so each threshold
-/// fires at most once per window. See module docs for the two regimes.
-pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
+/// Usage against the thresholds, newly crossed ones included. Read only.
+pub fn status<P: AsRef<Path>>(db: P, pricing: &Pricing) -> rusqlite::Result<AlertResult> {
+    Ok(evaluate(db.as_ref(), pricing)?.0)
+}
+
+/// Check the thresholds and `send` the newly crossed ones. The new state is
+/// stored only when `send` returns true, so that each threshold fires once per
+/// window and an alert that reached nobody is tried again at the next check.
+/// `send` is not called when nothing was crossed.
+pub fn check<P: AsRef<Path>>(
+    db: P,
+    pricing: &Pricing,
+    send: impl FnOnce(&AlertResult) -> bool,
+) -> rusqlite::Result<AlertResult> {
     let db = db.as_ref();
+    let _guard = lock_config();
+    let (result, changed) = evaluate(db, pricing)?;
+    let crossed = [
+        &result.newly_crossed,
+        &result.newly_crossed_weekly,
+        &result.newly_crossed_5h,
+    ];
+    let done = crossed.iter().all(|c| c.is_empty()) || send(&result);
+    if let (true, Some(cfg)) = (done, changed) {
+        set_config(db, &cfg)?;
+    }
+    Ok(result)
+}
+
+/// Evaluate whichever alert regime is active for the current plan. See module
+/// docs for the two regimes. Returns the config to store when it changed.
+fn evaluate(db: &Path, pricing: &Pricing) -> rusqlite::Result<(AlertResult, Option<AlertsConfig>)> {
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     let mut cfg = get_config(db)?;
     let plan = get_plan(db).unwrap_or_else(|_| "api".to_string());
     let subscription_mode = plan != "api";
@@ -147,7 +193,7 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
         .unwrap_or_else(|_| String::new());
 
     let monthly_budget_usd = preferences::get_budgets(db)?.monthly;
-    let mtd_cost_usd = mtd_cost(&conn, &pricing)?;
+    let mtd_cost_usd = mtd_cost(&conn, pricing)?;
     let percent = match monthly_budget_usd {
         Some(b) if b > 0.0 => (mtd_cost_usd / b) * 100.0,
         _ => 0.0,
@@ -172,12 +218,11 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
         cfg.state.month = month.clone();
 
         // Evaluate against the same 5h/weekly utilization the dashboard
-        // displays. `compute_limits` dispatches on `limits_source`:
-        // the OAuth snapshot when synced, the local JSONL estimate
-        // otherwise. An absent `anchor` means the window has no data
+        // displays: the OAuth snapshot while live limits are on, the
+        // local JSONL estimate otherwise. An absent `anchor` means the window has no data
         // (idle / never synced) — skip it, matching the prior
         // "no server snapshot → don't fire" behavior.
-        let limits = crate::limits::compute_limits(db, &pricing)?;
+        let limits = crate::limits::compute_limits(db, pricing)?;
 
         if limits.weekly.anchor.is_some() {
             let pct = util_to_percent(limits.weekly.pct_used);
@@ -188,7 +233,7 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
                     key: &mut cfg.state.weekly_window,
                     fired: &mut cfg.state.weekly_fired,
                 },
-                weekly_resets_at.as_deref().unwrap_or(""),
+                window_key(&limits.weekly),
                 pct,
                 &cfg.thresholds,
                 &cfg.muted,
@@ -197,16 +242,18 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
             );
         }
 
-        if limits.five_hour.anchor.is_some() {
+        // An idle local window is 0 % used, which re-arms its thresholds.
+        let active = limits.five_hour.anchor.is_some();
+        if active || window_key(&limits.five_hour) == ROLLING {
             let pct = util_to_percent(limits.five_hour.pct_used);
-            five_hour_percent = Some(pct);
+            five_hour_percent = active.then_some(pct);
             five_hour_resets_at = limits.five_hour.resets_at.clone();
             evaluate_window(
                 &mut WindowState {
                     key: &mut cfg.state.five_hour_window,
                     fired: &mut cfg.state.five_hour_fired,
                 },
-                five_hour_resets_at.as_deref().unwrap_or(""),
+                window_key(&limits.five_hour),
                 pct,
                 &cfg.thresholds,
                 &cfg.muted,
@@ -235,11 +282,7 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
         dirty = true;
     }
 
-    if dirty {
-        set_config(db, &cfg)?;
-    }
-
-    Ok(AlertResult {
+    let result = AlertResult {
         plan,
         subscription_mode,
         thresholds: cfg.thresholds.clone(),
@@ -258,7 +301,8 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
         five_hour_resets_at,
         newly_crossed_5h,
         fired_this_5h: cfg.state.five_hour_fired.clone(),
-    })
+    };
+    Ok((result, dirty.then_some(cfg)))
 }
 
 /// Mutable view over one window's persisted state. Lets `evaluate_window`
@@ -291,6 +335,11 @@ fn evaluate_window(
         state.fired.clear();
         *dirty = true;
     }
+    if current_key == ROLLING {
+        let before = state.fired.len();
+        state.fired.retain(|t| percent >= *t as f64 * REARM_BELOW);
+        *dirty |= state.fired.len() != before;
+    }
     for t in thresholds.iter().copied() {
         if muted.contains(&t) {
             continue;
@@ -300,6 +349,23 @@ fn evaluate_window(
             state.fired.push(t);
             *dirty = true;
         }
+    }
+}
+
+/// Window key of the local estimates. Their windows slide with the messages:
+/// the 5h reset moves whenever the oldest one leaves, the weekly one may not
+/// exist. A threshold is therefore re-armed by usage, not by a new window.
+const ROLLING: &str = "rolling";
+
+/// Usage must fall to this share of a threshold before it can fire again, so
+/// a value that wavers around the threshold does not repeat the alert.
+const REARM_BELOW: f64 = 0.9;
+
+fn window_key(win: &crate::limits::LimitWindow) -> &str {
+    if win.source == "server" {
+        win.resets_at.as_deref().unwrap_or("")
+    } else {
+        ROLLING
     }
 }
 
@@ -382,6 +448,41 @@ mod tests {
         .unwrap();
     }
 
+    /// A page refresh, or a send that reached nobody, must not use up an alert.
+    #[test]
+    fn a_threshold_is_recorded_only_after_it_was_sent() {
+        let f = fresh_db();
+        let conn = rusqlite::Connection::open(f.path()).unwrap();
+        crate::preferences::set_budget(f.path(), "budget_monthly_usd", Some(0.01)).unwrap();
+        conn.execute(
+            "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, model, output_tokens) \
+             VALUES ('m', 's', 'p', 'assistant', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'claude-opus-4-7', 1000000)",
+            [],
+        )
+        .unwrap();
+        let p = Pricing::embedded();
+        let all = vec![50, 80, 100];
+        assert_eq!(status(f.path(), &p).unwrap().newly_crossed, all);
+        assert_eq!(check(f.path(), &p, |_| false).unwrap().newly_crossed, all);
+        // Two scans that end together: one alert.
+        let sent = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    check(f.path(), &p, |r| {
+                        assert_eq!(r.newly_crossed, all);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        assert_eq!(sent.into_inner(), 1);
+        assert!(status(f.path(), &p).unwrap().newly_crossed.is_empty());
+    }
+
     #[test]
     fn defaults_to_50_80_100_when_unconfigured() {
         let f = fresh_db();
@@ -397,7 +498,7 @@ mod tests {
         let conn = Connection::open(f.path()).unwrap();
         insert_assistant(&conn, "u1", "claude-opus-4-7", 10_000_000);
         drop(conn);
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r.percent, 0.0);
         assert!(r.newly_crossed.is_empty());
         assert!(r.monthly_budget_usd.is_none());
@@ -423,7 +524,7 @@ mod tests {
         set_monthly_budget(&conn, per_m * 5.0); // 10M output spent on a budget of 5M output → 200%
         drop(conn);
 
-        let r1 = check(f.path()).unwrap();
+        let r1 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(
             r1.newly_crossed,
             vec![50, 80, 100],
@@ -431,7 +532,7 @@ mod tests {
         );
         assert!(r1.percent >= 100.0, "percent={}", r1.percent);
 
-        let r2 = check(f.path()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(
             r2.newly_crossed.is_empty(),
             "second check should re-fire none"
@@ -461,7 +562,7 @@ mod tests {
         cfg.muted = vec![80];
         set_config(f.path(), &cfg).unwrap();
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(!r.newly_crossed.contains(&80));
         assert!(r.newly_crossed.contains(&50));
         assert!(r.newly_crossed.contains(&100));
@@ -488,6 +589,8 @@ mod tests {
         let f = fresh_db();
         let conn = Connection::open(f.path()).unwrap();
         set_plan(&conn, "max");
+        crate::preferences::set_limits_source(f.path(), "oauth").unwrap();
+        crate::preferences::set_limits_enabled(f.path(), true).unwrap();
         set_server_util(&conn, "limits_weekly_pct_server", 0.85);
         set_server_util(&conn, "limits_5h_pct_server", 0.55);
         conn.execute(
@@ -502,7 +605,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(r.subscription_mode);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
         assert_eq!(r.newly_crossed_5h, vec![50]);
@@ -510,9 +613,75 @@ mod tests {
         assert!(r.newly_crossed.is_empty());
 
         // Second call doesn't re-fire.
-        let r2 = check(f.path()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(r2.newly_crossed_weekly.is_empty());
         assert!(r2.newly_crossed_5h.is_empty());
+    }
+
+    /// Local estimates: `output` tokens sent `minutes` ago, caps of 1000.
+    fn local_usage(conn: &Connection, uuid: &str, minutes: i64, output: i64) {
+        conn.execute(
+            "INSERT INTO messages \
+             (uuid, session_id, project_slug, type, timestamp, model, \
+              input_tokens, output_tokens, cache_read_tokens, \
+              cache_create_5m_tokens, cache_create_1h_tokens) \
+             VALUES (?1, 's', 'p', 'assistant', \
+              strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?2 || ' minutes'), \
+              'claude-sonnet-4-6', 0, ?3, 0, 0, 0)",
+            params![uuid, minutes, output],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn local_windows_alert_once_until_usage_falls_back() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        set_plan(&conn, "max");
+        for k in crate::preferences::LIMIT_CAP_KEYS {
+            crate::preferences::set_limit_cap_override(f.path(), k, Some(1000)).unwrap();
+        }
+        local_usage(&conn, "a", 280, 10);
+        local_usage(&conn, "b", 100, 850);
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
+        assert_eq!(r.newly_crossed_5h, vec![50, 80]);
+        assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
+        // The oldest message leaves the window: its reset moves, nothing else.
+        conn.execute("DELETE FROM messages WHERE uuid = 'a'", [])
+            .unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
+        assert!(r.newly_crossed_5h.is_empty(), "{:?}", r.newly_crossed_5h);
+        // Usage falls, then climbs again: that is worth a new alert.
+        conn.execute("UPDATE messages SET output_tokens = 60", [])
+            .unwrap();
+        assert!(check(f.path(), &Pricing::embedded(), |_| true)
+            .unwrap()
+            .newly_crossed_weekly
+            .is_empty());
+        conn.execute("UPDATE messages SET output_tokens = 900", [])
+            .unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
+        assert_eq!(r.newly_crossed_5h, vec![50, 80]);
+        assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
+        // An idle 5h window counts as a fall too.
+        conn.execute(
+            "UPDATE messages SET timestamp = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-9 hours')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            check(f.path(), &Pricing::embedded(), |_| true)
+                .unwrap()
+                .five_hour_percent,
+            None
+        );
+        local_usage(&conn, "c", 1, 850);
+        assert_eq!(
+            check(f.path(), &Pricing::embedded(), |_| true)
+                .unwrap()
+                .newly_crossed_5h,
+            vec![50, 80]
+        );
     }
 
     #[test]
@@ -530,7 +699,7 @@ mod tests {
              (uuid, session_id, project_slug, type, timestamp, model, \
               input_tokens, output_tokens, cache_read_tokens, \
               cache_create_5m_tokens, cache_create_1h_tokens) \
-             VALUES ('u1', 's', 'p', 'assistant', datetime('now'), \
+             VALUES ('u1', 's', 'p', 'assistant', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
               'claude-sonnet-4-6', 0, 600, 0, 0, 0)",
             [],
         )
@@ -541,7 +710,7 @@ mod tests {
         crate::preferences::set_limit_cap_override(f.path(), "limits_5h_cap_override", Some(1000))
             .unwrap();
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(r.subscription_mode);
         assert_eq!(r.five_hour_percent, Some(60.0));
         assert_eq!(r.newly_crossed_5h, vec![50]);
@@ -552,6 +721,8 @@ mod tests {
         let f = fresh_db();
         let conn = Connection::open(f.path()).unwrap();
         set_plan(&conn, "max");
+        crate::preferences::set_limits_source(f.path(), "oauth").unwrap();
+        crate::preferences::set_limits_enabled(f.path(), true).unwrap();
         set_server_util(&conn, "limits_weekly_pct_server", 0.85);
         conn.execute(
             "INSERT OR REPLACE INTO plan (k, v) VALUES ('limits_weekly_reset_at', '2099-01-01T00:00:00Z')",
@@ -560,7 +731,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let r1 = check(f.path()).unwrap();
+        let r1 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r1.newly_crossed_weekly, vec![50, 80]);
 
         // Roll the weekly window — fired list should clear.
@@ -571,7 +742,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let r2 = check(f.path()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r2.newly_crossed_weekly, vec![50, 80]);
     }
 
@@ -605,7 +776,7 @@ mod tests {
         set_monthly_budget(&conn, per_m * 5.0);
         drop(conn);
 
-        let r = check(f.path()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_ne!(r.month, "2020-01");
         // Fresh month → fired list reset, so all thresholds re-fire.
         assert_eq!(r.newly_crossed, vec![50, 80, 100]);

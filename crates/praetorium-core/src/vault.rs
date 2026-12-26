@@ -10,6 +10,10 @@ pub struct VaultFile {
     pub rel: String,
     pub name: String,
     pub dir: String,
+    /// Bytes.
+    pub size: u64,
+    /// Last change, in milliseconds since 1970; 0 when unknown.
+    pub modified: u64,
 }
 
 pub fn walk_md(root: &Path, base: &Path, out: &mut Vec<VaultFile>) {
@@ -40,7 +44,19 @@ pub fn walk_md(root: &Path, base: &Path, out: &mut Vec<VaultFile>) {
                 .parent()
                 .map(|p| p.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            out.push(VaultFile { rel, name, dir });
+            let meta = std::fs::metadata(&path).ok();
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            out.push(VaultFile {
+                rel,
+                name,
+                dir,
+                size: meta.map_or(0, |m| m.len()),
+                modified,
+            });
         }
     }
 }

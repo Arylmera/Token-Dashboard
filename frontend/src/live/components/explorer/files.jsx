@@ -1,12 +1,13 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { marked } from "marked";
-import { resolveWikilinks } from "../../lib/wikilinks.js";
+import { renderNote } from "../../lib/markdown.js";
 import { buildLinkMaps } from "../../lib/vaultLinks.js";
 import { vaultPathStore, initVaultPath } from "../../stores/vault-store.js";
 import { pendingNoteStore, clearPendingNote } from "../../stores/explorer-store.js";
 import { useStore } from "../../stores/use-store.js";
+import { joinPath } from "../../lib/path.js";
 import { buildTree, flattenVisible } from "../../lib/fileTree.js";
+import { rowAction } from "../../../row-action.js";
 
 const EMPTY_STYLE = { padding: "14px", color: "var(--gull)", font: "400 12.5px var(--font-mono)", lineHeight: 1.5 };
 const ERR_STYLE = { padding: "14px", color: "var(--bad)", font: "400 12.5px var(--font-mono)", lineHeight: 1.5, whiteSpace: "pre-wrap" };
@@ -60,8 +61,8 @@ export function Files() {
   const openNote = useCallback(async (rel) => {
     setErr(""); setActiveRel(rel);
     try {
-      const md = await invoke("read_vault_file", { path: `${vaultPath}\\${rel.replace(/\//g, "\\")}` });
-      setHtml(resolveWikilinks(await marked.parse(md), index));
+      const md = await invoke("read_vault_file", { path: joinPath(vaultPath, rel) });
+      setHtml(renderNote(md, index));
     } catch (e) { setErr(String(e)); }
   }, [vaultPath, index]);
 
@@ -94,7 +95,7 @@ export function Files() {
   }, [files, q]);
 
   // When searching, force-expand every folder so matches are visible.
-  const tree = useMemo(() => buildTree(filtered), [filtered]);
+  const tree = useMemo(() => buildTree(filtered, sort), [filtered, sort]);
   const rows = useMemo(() => {
     if (q) {
       const allFolders = new Set();
@@ -165,7 +166,7 @@ export function Files() {
               <tbody>
                 {rows.map((r) =>
                   r.kind === "folder" ? (
-                    <tr key={r.id} className="clickable" onClick={() => toggle(r.id)}>
+                    <tr key={r.id} className="clickable" {...rowAction(() => toggle(r.id))}>
                       <td colSpan={2} style={{ paddingLeft: `${8 + r.depth * 14}px` }}>
                         <span style={{ color: "var(--gull-2)", marginRight: "6px" }}>{expanded.has(r.id) || q ? "▾" : "▸"}</span>
                         <span style={{ color: "var(--bone)", fontWeight: 600 }}>{r.name}</span>
@@ -176,7 +177,7 @@ export function Files() {
                     <tr
                       key={r.id}
                       className={["clickable", r.id === activeRel && "is-active"].filter(Boolean).join(" ")}
-                      onClick={() => openNote(r.id)}
+                      {...rowAction(() => openNote(r.id))}
                       title={r.id}
                     >
                       <td style={{ paddingLeft: `${8 + r.depth * 14}px` }}>{r.name}</td>
@@ -226,7 +227,8 @@ export function Files() {
                       {backlinks.map((rel) => (
                         <span
                           key={rel}
-                          onClick={() => openNote(rel)}
+                          role="button"
+                          {...rowAction(() => openNote(rel))}
                           title={rel}
                           style={{
                             cursor: "pointer", padding: "3px 8px", borderRadius: "6px",

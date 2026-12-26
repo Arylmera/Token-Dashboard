@@ -26,6 +26,7 @@ import { appCwd } from "../lib/sessions.js";
 import { buildRail } from "../lib/consoleRail.js";
 import { buildAgentNames } from "../lib/agentNaming.js";
 import { failures } from "../lib/insightsStore.js";
+import { rowAction } from "../../row-action.js";
 
 // ---- inline style tokens (native theme vars only; no shared-CSS edits) ----
 const MONO = 'var(--font-mono, "JetBrains Mono")';
@@ -279,7 +280,7 @@ export function Console() {
             return (
               <div key={g.dir || "__root__"} style={{ marginBottom: 2 }}>
                 <div
-                  onClick={() => toggleGroup(g.dir)}
+                  {...rowAction(() => toggleGroup(g.dir))}
                   title={g.dir || g.label}
                   style={{
                     display: "flex", alignItems: "center", gap: 6, cursor: "pointer",
@@ -297,7 +298,7 @@ export function Console() {
                   return (
                     <React.Fragment key={e.id}>
                       <div
-                        onClick={() => { setActiveId(e.id); setViewRef(null); }}
+                        {...rowAction(() => { setActiveId(e.id); setViewRef(null); })}
                         title={e.id}
                         style={{
                           display: "flex", alignItems: "center", gap: 8, cursor: "pointer",
@@ -361,7 +362,7 @@ export function Console() {
                         return (
                           <div
                             key={sub.ref}
-                            onClick={() => { setActiveId(e.id); setViewRef(sub.ref); }}
+                            {...rowAction(() => { setActiveId(e.id); setViewRef(sub.ref); })}
                             title={`${sub.name} · ${sub.steps} steps`}
                             style={{
                               display: "flex", alignItems: "center", gap: 6, cursor: "pointer",
@@ -394,7 +395,8 @@ export function Console() {
         <div className="a-card-head" style={{ margin: 0, padding: "12px 16px", borderBottom: "1px solid var(--iron-border)" }}>
           <h2 style={{ minWidth: 0 }}>
             <span
-              onClick={() => setViewRef(null)}
+              role="button"
+              {...rowAction(() => setViewRef(null))}
               style={{ cursor: "pointer", color: viewRef ? "var(--gull)" : "var(--bone)", textTransform: "none", letterSpacing: 0, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
             >
               {activeTitle}
@@ -416,7 +418,8 @@ export function Console() {
           {active && failCount(activeId) > 0 && (
             <div style={{ border: "1px solid var(--bad)", background: "var(--panel-2)", marginBottom: 14 }}>
               <div
-                onClick={scrollToFirstFailure}
+                role="button"
+                {...rowAction(scrollToFirstFailure)}
                 title="scroll to first failure"
                 style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", padding: "8px 12px", font: `500 11px ${MONO}`, color: "var(--bad)", textTransform: "uppercase", letterSpacing: "0.06em" }}
               >
@@ -429,7 +432,7 @@ export function Console() {
                   {failingCalls.map((c, i) => (
                     <li
                       key={i}
-                      onClick={() => scrollToAgent(c.agentRef)}
+                      {...rowAction(() => scrollToAgent(c.agentRef))}
                       title={c.errorText ?? "scroll to this call"}
                       style={{ display: "flex", alignItems: "baseline", gap: 8, cursor: "pointer", padding: "3px 12px", font: `400 11px ${MONO}`, overflow: "hidden" }}
                     >

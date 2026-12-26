@@ -36,7 +36,7 @@ stays resident and rebuilds `dist/app.js` on save.
 
 ### Build prerequisites
 
-- **Rust 1.78+** — `winget install Rustlang.Rustup` (Windows) or
+- **Rust 1.82+** — `winget install Rustlang.Rustup` (Windows) or
   `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`.
 - **Node.js 18+** — for the esbuild frontend bundle.
 - **WebView2** — ships with Windows 10+.
@@ -60,8 +60,9 @@ crates/
 frontend/                 React 18 + esbuild (`entry.jsx` →
                           `frontend/dist/app.js`). The webview talks
                           directly to /api/* through the embedded
-                          server; the SSE consumer in api-client.js
-                          drives view refreshes.
+                          server. api-client.js fetches, mock-data.js
+                          shapes window.MOCK_DATA, stream-client.js holds
+                          the SSE connection that drives view refreshes.
 docs/                     plan, design, roadmap, inspiration.
 ```
 
@@ -73,7 +74,9 @@ message record; usage fields live at `message.usage` and the model
 identifier at `message.model`. The scanner
 (`crates/token-dashboard-core/src/scanner.rs`) is incremental — it
 tracks each file's byte offset in the `files` table and only
-reads new bytes on subsequent scans.
+reads new bytes on subsequent scans. A file that cannot be read is
+skipped and reported (`ScanStats::unread`); its offset stays, so the next
+scan tries it again.
 
 ## Configuration
 
@@ -94,6 +97,8 @@ Sensible defaults — override only when you need to.
 cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets --workspace -- -D warnings
+npm --prefix frontend test
+python scripts/test_reread_history.py
 ```
 
 Frontend smoke check:
@@ -183,7 +188,7 @@ opening the release PR.
 ## Further reading
 
 - [docs/DESIGN.md](DESIGN.md) — UI and data-model design notes.
-- [docs/API_CONTRACT.md](API_CONTRACT.md) — `/api/*` surface reference.
+- [docs/API_CONTRACT.md](API_CONTRACT.md) — how clients use `/api/*`: errors, SSE events; the routes are in `crates/token-dashboard-cli/openapi.json`.
 - [docs/ROADMAP.md](ROADMAP.md) — what's planned next.
 - [docs/PRODUCT.md](PRODUCT.md) — product scope and positioning.
 - [docs/KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) — current rough edges.

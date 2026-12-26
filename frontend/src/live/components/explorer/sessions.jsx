@@ -1,8 +1,10 @@
 import React, { useState, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { vaultPathStore } from "../../stores/vault-store.js";
+import { initVaultPath, vaultPathStore } from "../../stores/vault-store.js";
 import { useStore } from "../../stores/use-store.js";
+import { joinPath } from "../../lib/path.js";
 import { groupByLocation, relativeTime } from "../../lib/sessionGroup.js";
+import { rowAction } from "../../../row-action.js";
 
 const shortLoc = (loc) => loc.replace(/\\/g, "/").split("/").filter(Boolean).slice(-2).join("/") || loc;
 
@@ -17,6 +19,8 @@ export function Sessions() {
   const [listErr, setListErr] = useState("");
   const [activeIdSel, setActiveIdSel] = useState("");
   const [openSet, setOpenSet] = useState(new Set());
+
+  React.useEffect(() => { initVaultPath(); }, []);
 
   // Load sessions on mount
   React.useEffect(() => {
@@ -53,7 +57,7 @@ export function Sessions() {
 
   async function openSession(s) {
     setErr(""); setActiveIdSel(s.id);
-    try { setTurns(await invoke("read_session", { path: `${s.projectDir}\\${s.id}.jsonl` })); }
+    try { setTurns(await invoke("read_session", { path: joinPath(s.projectDir, `${s.id}.jsonl`) })); }
     catch (e) { setErr(String(e)); setTurns([]); }
   }
 
@@ -79,7 +83,7 @@ export function Sessions() {
               <tbody>
                 {groups.map(([loc, items]) => (
                   <React.Fragment key={loc}>
-                    <tr className="clickable" onClick={() => toggle(loc)} title={loc}>
+                    <tr className="clickable" {...rowAction(() => toggle(loc))} title={loc}>
                       <td colSpan={2}>
                         <span style={{ color: "var(--gull-2)", marginRight: "6px" }}>{isOpen(loc) ? "▾" : "▸"}</span>
                         <span style={{ color: isCurrentVault(loc) ? "var(--accent)" : "var(--bone)", fontWeight: 600 }}>{shortLoc(loc)}</span>
@@ -95,7 +99,7 @@ export function Sessions() {
                         <tr
                           key={s.id}
                           className={["clickable", s.id === activeIdSel && "is-active"].filter(Boolean).join(" ")}
-                          onClick={() => openSession(s)}
+                          {...rowAction(() => openSession(s))}
                         >
                           <td colSpan={2} style={{ paddingLeft: "22px", color: "var(--bone)" }}>{s.title}</td>
                           <td className="num" style={{ color: "var(--gull)", font: "500 10px \"JetBrains Mono\"", whiteSpace: "nowrap" }}>{relativeTime(s.mtimeMs)}</td>

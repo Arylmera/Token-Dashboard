@@ -7,6 +7,7 @@ import { openNote } from "../../stores/explorer-store.js";
 import { layoutNameStore, setLayout } from "../../stores/settings.js";
 import { useStore } from "../../stores/use-store.js";
 import { useEffect } from "react";
+import { rowAction } from "../../../row-action.js";
 
 const W = 1200, H = 860;
 const strategies = {
@@ -150,7 +151,7 @@ export function MapView() {
           <button className={["a-pill-btn", layoutName === "hierarchical" && "is-active"].filter(Boolean).join(" ")} onClick={() => setLayout("hierarchical")}>hierarchical</button>
         </div>
         <div style={{ marginTop: "8px", font: "400 10.5px \"JetBrains Mono\"", color: "var(--gull-2)" }}>
-          scroll = zoom · drag = pan · click a node to open · <a onClick={reset} style={{ color: "var(--accent)", cursor: "pointer" }}>reset</a>
+          scroll = zoom · drag = pan · click a node to open · <a role="button" {...rowAction(reset)} style={{ color: "var(--accent)", cursor: "pointer" }}>reset</a>
         </div>
       </div>
       {(linkNotes ?? []).length ? (

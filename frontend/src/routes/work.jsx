@@ -311,7 +311,7 @@ export const Work = () => {
   const max = Math.max(1, ...rows.map((r) => r.cost || 0));
   const total = rows.reduce((a, b) => a + (b.cost || 0), 0);
   const totalLabel = view === "skills" && total > 0 ? `~${fmtCost(total)}` : fmtCost(total);
-  const totalSuffix = view === "projects" ? "all-time"
+  const totalSuffix = view === "projects" ? ((D.totals && D.totals.rangeLabel) || "")
     : view === "skills" ? "est. attributed"
     : view === "mcp" ? "attributed · 30d"
     : view === "cache" ? "days · per-day token mix"

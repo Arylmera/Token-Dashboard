@@ -109,6 +109,12 @@ test("pickStaticEntries returns exactly the 5 static keys when registry has 5", 
   );
 });
 
+test("an edited entry follows both the scans and the settings", () => {
+  const reg = [{ key: "budgetResp", trigger: "any", edited: true }, { key: "tools", trigger: "any" }];
+  eq(pickEntries(reg, {}, null), ["budgetResp", "tools"]);
+  eq(pickStaticEntries(reg), ["budgetResp"]);
+});
+
 test("minAgeMs entries wait until their last fetch is old enough", () => {
   const reg = [
     { key: "slow", trigger: "any", minAgeMs: 1000 },

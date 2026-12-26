@@ -5,6 +5,7 @@ import { SortHeader, useSortable } from "../components/sortable.jsx";
 import { displayProject } from "../project-name.js";
 import { StripSpark } from "../components/charts.jsx";
 import { CountUp } from "../components/count-up.jsx";
+import { rowAction } from "../row-action.js";
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const DOW = ["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
@@ -212,7 +213,7 @@ const DaySessions = ({ sessions }) => {
           {sorted.map((s) => {
             const prompt = (s.first_prompt || "").replace(/\s+/g, " ").trim();
             return (
-            <tr key={s.id} className="clickable" onClick={() => go(s.id)}>
+            <tr key={s.id} className="clickable" {...rowAction(() => go(s.id))}>
               <td className="a-cal-prompt-cell">
                 <span className="a-cal-prompt-trunc" style={{ color: "var(--bone)" }}>
                   {prompt || <span className="mono muted">{s.id.slice(0, 8)}</span>}

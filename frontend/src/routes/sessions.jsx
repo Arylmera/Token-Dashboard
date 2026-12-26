@@ -3,7 +3,9 @@ import { D } from "../data-store.js";
 import { fmtCost, fmtTokens } from "../format.js";
 import { HBar, KPI, Label, ModelBadge } from "../components/atoms.jsx";
 import { SortHeader, useSortable } from "../components/sortable.jsx";
+import { findSession } from "../find-session.js";
 import { displayProject } from "../project-name.js";
+import { rowAction } from "../row-action.js";
 
 const BANDS = [
   { from: 0,  to: 6,  label: "00:00–06:00" },
@@ -192,7 +194,15 @@ const useFilteredSessions = (sessions, query, tagFilter) => useMemo(() => {
 const TagChips = ({ tags, onRemove }) => (
   <span className="a-tag-chips">
     {(tags || []).map((t) => (
-      <span key={t} className="a-tag-chip" onClick={(e) => { e.stopPropagation(); onRemove && onRemove(t); }} title="click to remove">
+      <span
+        key={t}
+        className="a-tag-chip"
+        role="button"
+        aria-label={`remove tag ${t}`}
+        {...rowAction(() => onRemove && onRemove(t))}
+        onClick={(e) => { e.stopPropagation(); onRemove && onRemove(t); }}
+        title="click to remove"
+      >
         {t}
       </span>
     ))}
@@ -295,7 +305,7 @@ const SessionsList = ({ sessions, filtered, query, setQuery, selectedId, setSele
         </thead>
         <tbody>
           {sorted.map((s) => (
-            <tr key={s.id} className={`clickable ${selectedId === s.id ? "is-active" : ""}`} onClick={() => setSelectedId(s.id)}>
+            <tr key={s.fullId} className={`clickable ${selectedId === s.fullId ? "is-active" : ""}`} {...rowAction(() => setSelectedId(s.fullId))}>
               <td className="mono" style={{ color: "var(--bone)" }}>{s.id}</td>
               <td className="muted" title={s.project}>{displayProject(s.project)}</td>
               <td className="muted">{s.started}</td>
@@ -513,11 +523,9 @@ export const Sessions = () => {
   const [revision, setRevision] = useState(0);
   const sessions = D.sessions || [];
   const allTags = D.tags || [];
-  const [selectedId, setSelectedId] = useState(() => {
-    const fromHash = sessionIdFromHash();
-    if (fromHash && sessions.some((s) => s.id === fromHash)) return fromHash;
-    return sessions[0] ? sessions[0].id : null;
-  });
+  const [selectedId, setSelectedId] = useState(sessionIdFromHash);
+  // No session asked for: open the first one, once the list has loaded.
+  if (!selectedId && sessions[0]) setSelectedId(sessions[0].fullId);
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState(() => {
     // The Tags page stashes a tag here before navigating to /sessions
@@ -533,7 +541,7 @@ export const Sessions = () => {
     } catch { /* ignore */ }
     return null;
   });
-  const selected = sessions.find((s) => s.id === selectedId) || sessions[0];
+  const selected = findSession(sessions, selectedId);
   const filtered = useFilteredSessions(sessions, query, tagFilter);
   const turns = useSessionTurns(selected);
   const loopsById = useStuckLoops();
@@ -544,10 +552,10 @@ export const Sessions = () => {
       // before the next /api/sessions fetch lands.
       session.tags = resp.tags;
       setRevision((n) => n + 1);
-      if (window.RELOAD_DATA) window.RELOAD_DATA();
+      if (window.RELOAD_KEYS) window.RELOAD_KEYS(["sessionsRaw", "topSessionsRaw", "tagsResp"]).catch(() => {});
     }
   };
-  if (!selected) {
+  if (sessions.length === 0) {
     return (
       <div className="a-route">
         <section className="a-card"><div className="muted">No sessions yet.</div></section>
@@ -559,7 +567,7 @@ export const Sessions = () => {
       <section className="a-card" style={{ marginBottom: 12 }}>
         <div className="a-card-head">
           <h2>Activity heatmap</h2>
-          <span className="a-card-meta">turns per hour · last 7 days · UTC</span>
+          <span className="a-card-meta">turns per hour · last 7 days · local time</span>
         </div>
         <div className="a-actmap-grid">
           <Heatmap />
@@ -571,7 +579,7 @@ export const Sessions = () => {
         filtered={filtered}
         query={query}
         setQuery={setQuery}
-        selectedId={selectedId}
+        selectedId={selected && selected.fullId}
         setSelectedId={setSelectedId}
         allTags={allTags}
         tagFilter={tagFilter}
@@ -579,7 +587,16 @@ export const Sessions = () => {
         onMutateTags={onMutateTags}
         loopsById={loopsById}
       />
-      <SessionDetail selected={selected} turns={turns} allTags={allTags} onMutateTags={onMutateTags} />
+      {selected ? (
+        <SessionDetail selected={selected} turns={turns} allTags={allTags} onMutateTags={onMutateTags} />
+      ) : (
+        <section className="a-card">
+          <div className="muted">
+            Session {String(selectedId).slice(0, 8)} is not in this list. It shows the last 50 sessions of the
+            selected range: choose a longer range, or select a session above.
+          </div>
+        </section>
+      )}
     </div>
   );
 };

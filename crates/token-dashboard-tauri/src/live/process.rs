@@ -7,8 +7,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tauri::ipc::Channel;
 use tauri::State;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
 
 /// Drop env vars that put a spawned `claude` into nested/API mode, so it uses
 /// the user's subscription auth. Keeps everything else (PATH, HOME, ...).
@@ -20,9 +20,11 @@ pub fn sanitized_env<I: IntoIterator<Item = (String, String)>>(vars: I) -> Vec<(
         .collect()
 }
 
-/// A planned `claude` invocation: the CLI args plus an optional working dir.
+/// A planned `claude` invocation: the CLI args, the prompt for its stdin and an
+/// optional working dir.
 pub struct ClaudeInvocation {
     pub args: Vec<String>,
+    pub prompt: String,
     pub cwd: Option<String>,
 }
 
@@ -51,10 +53,11 @@ impl<T> Registry<T> {
     }
 }
 
-pub type RunRegistry = Registry<tokio::process::Child>;
+pub type RunRegistry = Registry<Child>;
 
 /// Build the `claude` arg vector + working dir from the run options. `--resume`
-/// continues a prior session and is prepended so it precedes the prompt; `--model`
+/// continues a prior session; the prompt stays out of the arguments, because
+/// cmd.exe reads those of a batch shim as commands and variables; `--model`
 /// is appended only when a model is chosen; `cwd` is carried through untouched.
 pub fn plan_claude(
     prompt: &str,
@@ -69,7 +72,6 @@ pub fn plan_claude(
     }
     args.extend([
         "-p".to_string(),
-        prompt.to_string(),
         "--output-format".to_string(),
         "stream-json".to_string(),
         "--verbose".to_string(),
@@ -78,7 +80,11 @@ pub fn plan_claude(
         args.push("--model".to_string());
         args.push(model);
     }
-    ClaudeInvocation { args, cwd }
+    ClaudeInvocation {
+        args,
+        prompt: prompt.to_string(),
+        cwd,
+    }
 }
 
 /// Resolve the `claude` executable to an absolute path.
@@ -141,43 +147,22 @@ fn is_batch_shim(program: &OsString) -> bool {
     s.ends_with(".cmd") || s.ends_with(".bat")
 }
 
-/// Spawn `claude -p <prompt> --output-format stream-json` and stream parsed
-/// events to the frontend through `on_event`. Returns once spawning is done;
-/// streaming continues on a background task.
-///
-/// We spawn via `tokio::process` rather than `tauri-plugin-shell` so we can pin
-/// stdin to /dev/null: in `-p` mode `claude` reads piped stdin to append to the
-/// prompt and, with an open-but-empty pipe (the plugin always pipes stdin),
-/// stalls ~3s before warning "no stdin data received". A null stdin yields an
-/// immediate EOF instead. On Windows we still set CREATE_NO_WINDOW so the child
-/// (claude.exe, resolved from PATH) spawns without a console window.
-#[tauri::command]
-pub async fn run_claude(
-    run_id: String,
-    prompt: String,
-    cwd: Option<String>,
-    model: Option<String>,
-    resume_id: Option<String>,
-    on_event: Channel<ClaudeEvent>,
-    registry: State<'_, RunRegistry>,
-) -> Result<(), String> {
-    let plan = plan_claude(&prompt, cwd, model, resume_id);
-    // Resolve claude to a concrete path so a stale/incomplete PATH on a
-    // GUI-launched app doesn't break the spawn; run batch shims via cmd.exe.
-    let program = resolve_claude_program();
-    let mut command = if is_batch_shim(&program) {
+/// Start the planned run and write the prompt to its stdin; batch shims go
+/// through cmd.exe. Must run inside the tokio runtime.
+fn start_claude(program: &OsString, plan: ClaudeInvocation) -> Result<Child, String> {
+    let mut command = if is_batch_shim(program) {
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(&program).args(&plan.args);
+        c.arg("/C").arg(program).args(&plan.args);
         c
     } else {
-        let mut c = Command::new(&program);
+        let mut c = Command::new(program);
         c.args(&plan.args);
         c
     };
     command
         .env_clear()
         .envs(sanitized_env(std::env::vars()))
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -205,6 +190,38 @@ pub async fn run_claude(
             program.to_string_lossy()
         )
     })?;
+    // A task: a prompt longer than the pipe waits until `claude` reads it.
+    let mut stdin = child.stdin.take().ok_or("missing stdin pipe")?;
+    tokio::spawn(async move {
+        // A run that ended early closes the pipe; its exit code tells why.
+        let _ = stdin.write_all(plan.prompt.as_bytes()).await;
+        // Dropped here: end of file, so `claude` starts.
+    });
+    Ok(child)
+}
+
+/// Spawn `claude -p --output-format stream-json` and stream parsed
+/// events to the frontend through `on_event`. Returns once spawning is done;
+/// streaming continues on a background task.
+///
+/// We spawn via `tokio::process` rather than `tauri-plugin-shell` so we can
+/// write the prompt to stdin and close it: `claude -p` waits ~3s on a pipe that
+/// stays open and empty. On Windows we still set CREATE_NO_WINDOW so the child
+/// (claude.exe, resolved from PATH) spawns without a console window.
+#[tauri::command]
+pub async fn run_claude(
+    run_id: String,
+    prompt: String,
+    cwd: Option<String>,
+    model: Option<String>,
+    resume_id: Option<String>,
+    on_event: Channel<ClaudeEvent>,
+    registry: State<'_, RunRegistry>,
+) -> Result<(), String> {
+    let plan = plan_claude(&prompt, cwd, model, resume_id);
+    // Resolve claude to a concrete path so a stale/incomplete PATH on a
+    // GUI-launched app doesn't break the spawn.
+    let mut child = start_claude(&resolve_claude_program(), plan)?;
     let stdout = child.stdout.take().ok_or("missing stdout pipe")?;
     let stderr = child.stderr.take().ok_or("missing stderr pipe")?;
     registry.insert(run_id.clone(), child);
@@ -254,6 +271,8 @@ pub async fn stop_claude(run_id: String, registry: State<'_, RunRegistry>) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::start_claude;
     use super::{is_batch_shim, plan_claude, resolve_claude_program, sanitized_env};
     use std::ffi::OsString;
 
@@ -263,6 +282,35 @@ mod tests {
         assert!(is_batch_shim(&OsString::from("C:\\x\\CLAUDE.BAT")));
         assert!(!is_batch_shim(&OsString::from("C:\\x\\claude.exe")));
         assert!(!is_batch_shim(&OsString::from("claude")));
+    }
+
+    /// npm installs `claude` as a .cmd file, so cmd.exe reads the command line.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_batch_shim_gets_the_prompt_unchanged() {
+        let dir = std::env::temp_dir().join(format!("td shim {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("claude.cmd");
+        std::fs::write(
+            &shim,
+            "@echo off\r\n>args.txt echo %*\r\nfindstr \"^\" >stdin.txt\r\n",
+        )
+        .unwrap();
+        let prompt = "say \"hi\" & echo x>evil.txt | é %OS% ^ !\nsecond line";
+        let cwd = Some(dir.to_string_lossy().into_owned());
+        let plan = plan_claude(prompt, cwd, Some("opus".into()), None);
+        let mut child = start_claude(&shim.into(), plan).unwrap();
+        child.wait().await.unwrap();
+        let read = |name| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+        let (args, stdin) = (read("args.txt"), read("stdin.txt"));
+        let evil = dir.join("evil.txt").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!evil, "the prompt ran as a command");
+        assert_eq!(stdin.replace("\r\n", "\n").trim_end(), prompt);
+        assert!(
+            args.contains("-p") && args.contains("--model opus"),
+            "{args}"
+        );
     }
 
     #[test]
@@ -326,18 +374,13 @@ mod tests {
         let plan = plan_claude("do thing", None, None, None);
         assert_eq!(
             plan.args,
-            vec![
-                "-p",
-                "do thing",
-                "--output-format",
-                "stream-json",
-                "--verbose"
-            ]
+            vec!["-p", "--output-format", "stream-json", "--verbose"]
         );
+        assert_eq!(plan.prompt, "do thing");
     }
 
     #[test]
-    fn resume_arg_precedes_prompt_only_when_provided() {
+    fn resume_arg_comes_first_only_when_provided() {
         let with = plan_claude("follow up", None, None, Some("sess-123".to_string()));
         assert_eq!(
             with.args,
@@ -345,12 +388,12 @@ mod tests {
                 "--resume",
                 "sess-123",
                 "-p",
-                "follow up",
                 "--output-format",
                 "stream-json",
                 "--verbose"
             ]
         );
+        assert_eq!(with.prompt, "follow up");
 
         let without = plan_claude("first", None, None, None);
         assert!(!without.args.iter().any(|a| a == "--resume"));

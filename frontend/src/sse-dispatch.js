@@ -5,6 +5,9 @@
 // Hint shape: { sessions, projects, days, models, min_ts, max_ts } (all optional).
 // Range since-ISO is the active currentRange's "since" boundary, or null for "all".
 //
+// `edited` marks a live entry that a settings change moves too: a static reload
+// fetches it as well.
+//
 // Entries with `minAgeMs` are skipped until that long after their last fetch
 // (`fetchedAt[key]`, epoch ms): long-window reports cost seconds on a big
 // history and barely move between scans.
@@ -38,5 +41,5 @@ export function pickEntries(registry, hint, rangeSince, fetchedAt = {}, now = Da
 }
 
 export function pickStaticEntries(registry) {
-  return registry.filter((e) => e.trigger === "static").map((e) => e.key);
+  return registry.filter((e) => e.trigger === "static" || e.edited).map((e) => e.key);
 }

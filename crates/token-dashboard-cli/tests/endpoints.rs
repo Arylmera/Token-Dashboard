@@ -182,6 +182,27 @@ async fn overview_aggregates_tokens() {
     assert!(cost > 0.0, "expected non-zero cost, got {cost}");
 }
 
+/// Tool results and subagent prompts are `user` rows, not prompts of the user.
+#[tokio::test]
+async fn turns_count_typed_prompts_only() {
+    let mut subagent = user("u2", "2026-04-10T00:00:02Z", "explore");
+    subagent["isSidechain"] = json!(true);
+    let mut result = user("u3", "2026-04-10T00:00:03Z", "");
+    result["message"]["content"] =
+        json!([{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]);
+    let fx = setup_with_jsonl(&[user("u1", "2026-04-10T00:00:00Z", "hi"), subagent, result]);
+    for (url, field) in [
+        ("/api/overview", "/turns"),
+        // Not hour-aligned: reads the raw rows, not the hourly table.
+        ("/api/overview?since=2026-04-09T00:00:01Z", "/turns"),
+        ("/api/sessions", "/0/turns"),
+        ("/api/day?date=2026-04-10", "/kpis/turns"),
+    ] {
+        let (_, v) = get_json(&fx.state, url).await;
+        assert_eq!(v.pointer(field), Some(&json!(1)), "{url}: {v}");
+    }
+}
+
 #[tokio::test]
 async fn overview_respects_since_until() {
     let fx = setup_with_jsonl(&[
@@ -382,6 +403,9 @@ async fn hourly_returns_assistant_rows() {
 #[tokio::test]
 async fn scan_endpoint_picks_up_new_jsonl() {
     let fx = setup_with_jsonl(&[]);
+    // The default source would call Anthropic after a scan with new messages.
+    token_dashboard_core::preferences::set_limits_source(fx.state.db_path.as_ref(), "jsonl")
+        .unwrap();
     // Append a record after fixture setup; /api/scan should see it.
     let path = fx.proj_dir.join("late.jsonl");
     let mut f = fs::File::create(&path).unwrap();
@@ -616,6 +640,18 @@ async fn preferences_post_round_trip() {
 }
 
 #[tokio::test]
+async fn preferences_keep_the_vault_path_until_it_is_cleared() {
+    let fx = setup_with_jsonl(&[]);
+    for (sent, kept) in [("D:\\notes", json!("D:\\notes")), ("", json!(null))] {
+        post_json(&fx.state, "/api/preferences", &json!({"vault_path": sent})).await;
+        // Another change leaves it alone.
+        post_json(&fx.state, "/api/preferences", &json!({"theme": "dim"})).await;
+        let (_, after) = get_json(&fx.state, "/api/preferences").await;
+        assert_eq!(after["vault_path"], kept);
+    }
+}
+
+#[tokio::test]
 async fn preferences_widget_open_round_trip() {
     let fx = setup_with_jsonl(&[]);
     // Default is false.
@@ -656,11 +692,29 @@ async fn budget_round_trip() {
     assert_eq!(get_body["daily"].as_f64(), Some(5.0));
     assert_eq!(get_body["weekly"].as_f64(), Some(35.0));
     assert!(get_body["monthly"].is_null());
+    assert_eq!(
+        get_body["windows"],
+        json!({
+            "daily": {"cap_usd": 5.0, "used_usd": 0.0, "projected_usd": 0.0, "status": "ok"},
+            "weekly": {"cap_usd": 35.0, "used_usd": 0.0, "projected_usd": 0.0, "status": "ok"},
+            "monthly": null,
+        })
+    );
+    post_json(&fx.state, "/api/plan", &json!({"plan": "max"})).await;
+    let (_, subscription) = get_json(&fx.state, "/api/budget").await;
+    assert!(subscription["windows"]["daily"].is_null());
 
     // Setting a budget to 0 clears it.
     let (_, _) = post_json(&fx.state, "/api/budget", &json!({"daily": 0})).await;
     let (_, after) = get_json(&fx.state, "/api/budget").await;
     assert!(after["daily"].is_null());
+
+    // The settings card sends null for an emptied field; an absent field stays.
+    post_json(&fx.state, "/api/budget", &json!({"daily": 7.5})).await;
+    post_json(&fx.state, "/api/budget", &json!({"weekly": null})).await;
+    let (_, after) = get_json(&fx.state, "/api/budget").await;
+    assert!(after["weekly"].is_null(), "{after}");
+    assert_eq!(after["daily"].as_f64(), Some(7.5));
 }
 
 /// Insert a synthetic attached_sources row directly so toggle/delete
@@ -771,6 +825,76 @@ async fn import_db_merges_messages() {
         )
         .unwrap();
     assert_eq!(n, 1);
+}
+
+/// Two exports of one machine, before and after the last line of an answer: the
+/// answer counts once with its last figures, in both orders of import.
+#[tokio::test]
+async fn import_db_counts_an_answer_once() {
+    let export = |rows: &str| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path().join("export.db");
+        token_dashboard_core::init_db(&p).unwrap();
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(rows).unwrap();
+        c.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
+        drop(c);
+        std::fs::read(&p).unwrap()
+    };
+    const MSG: &str = "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, \
+                       model, message_id, output_tokens) VALUES ";
+    const TOOL: &str =
+        "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, \
+                        target, use_id, timestamp) VALUES ";
+    let first = export(&format!(
+        "{MSG} ('l1','s','p','assistant','2026-04-10T00:00:01Z','claude-opus-4-7','m',10), \
+               ('x','s','p','assistant','2026-04-10T00:00:09Z','claude-opus-4-7','other',1); \
+         {TOOL} ('l1','s','p','Read','a.rs','t1','2026-04-10T00:00:01Z')"
+    ));
+    let last = export(&format!(
+        "{MSG} ('l2','s','p','assistant','2026-04-10T00:00:02Z','claude-opus-4-7','m',50); \
+         {TOOL} ('l2','s','p','Read','a.rs','t1','2026-04-10T00:00:01Z'), \
+                ('l2','s','p','Bash','ls','t2','2026-04-10T00:00:02Z')"
+    ));
+    for order in [[&first, &last, &first], [&last, &first, &last]] {
+        let fx = setup_with_jsonl(&[]);
+        let mut added = Vec::new();
+        for blob in order {
+            let (status, body) = post_bytes(&fx.state, "/api/import.db", blob.clone(), &[]).await;
+            assert_eq!(status, StatusCode::OK);
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            added.push(v["messages_added"].as_i64().unwrap());
+        }
+        assert_eq!(added[2], 0, "a second import adds nothing: {added:?}");
+        let c = rusqlite::Connection::open(fx.state.db_path.as_ref()).unwrap();
+        let (n, tokens, tools, on_last): (i64, i64, i64, i64) = c
+            .query_row(
+                "SELECT COUNT(*), SUM(output_tokens), (SELECT COUNT(*) FROM tool_calls), \
+                        (SELECT COUNT(*) FROM tool_calls WHERE message_uuid = 'l2') FROM messages",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((n, tokens, tools, on_last), (2, 51, 2, 2));
+        // The session page reads the calls from this column.
+        let listed: String = c
+            .query_row(
+                "SELECT tool_calls_json FROM messages WHERE uuid = 'l2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            listed.contains("Read") && listed.contains("Bash"),
+            "{listed}"
+        );
+        let hourly: i64 = c
+            .query_row("SELECT SUM(output_tokens) FROM usage_hourly", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(hourly, 51);
+    }
 }
 
 #[tokio::test]
@@ -936,6 +1060,69 @@ async fn pricing_round_trip() {
         .as_object()
         .map(|m| !m.contains_key("claude-opus-4-7"))
         .unwrap_or(false));
+}
+
+/// An edited price must reach every report that shows a cost.
+#[tokio::test]
+async fn pricing_override_changes_every_cost() {
+    let now = chrono_like_rfc3339(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64,
+    );
+    let mut answer = assistant_with_tool("a1", &now, "Edit", "file_path", "a.rs");
+    answer["message"]["usage"] = json!({"input_tokens": 0, "output_tokens": 1_000_000});
+    let fx = setup_with_jsonl(&[user("u1", "2026-01-01T00:00:00Z", "hi"), answer]);
+    post_json(
+        &fx.state,
+        "/api/sessions/s1/tags",
+        &json!({"add": ["t"], "remove": []}),
+    )
+    .await;
+    let day = &now[..10];
+    let day_url = format!("/api/day?date={day}");
+    let reports = [
+        ("/api/overview", "/cost_usd"),
+        ("/api/daily", "/1/cost_usd"),
+        ("/api/projects", "/0/cost_usd"),
+        ("/api/by-model", "/0/cost_usd"),
+        ("/api/hourly?hours=24", "/23/cost_usd"),
+        ("/api/sessions", "/0/cost_usd"),
+        ("/api/prompts", "/0/estimated_cost_usd"),
+        ("/api/tags-summary", "/0/cost_usd"),
+        ("/api/phase-split", "/execute/cost_usd"),
+        ("/api/tool-costs", "/total_cost_usd"),
+        ("/api/model_efficiency", "/0/cost_usd"),
+        ("/api/burn-rate", "/mtd_cost_usd"),
+        ("/api/budget-alerts", "/mtd_cost_usd"),
+        ("/api/budget/history?months=1", "/0/total_cost_usd"),
+        ("/api/budget/projects", "/0/mtd_cost_usd"),
+        (day_url.as_str(), "/by_model/0/cost"),
+        ("/api/export.json", "/0/cost_usd"),
+    ];
+    let mut before = Vec::new();
+    for (url, field) in reports {
+        let (_, v) = get_json(&fx.state, url).await;
+        let cost = v.pointer(field).and_then(Value::as_f64);
+        before.push(cost.unwrap_or_else(|| panic!("{url} {field}: {v}")));
+    }
+    let (_, prices) = get_json(&fx.state, "/api/pricing").await;
+    let output = prices["defaults"]["claude-opus-4-7"]["output"]
+        .as_f64()
+        .unwrap();
+    let body = json!({"output": output * 10.0});
+    let (status, _) = post_json(&fx.state, "/api/pricing/claude-opus-4-7", &body).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut stale = Vec::new();
+    for ((url, field), old) in reports.into_iter().zip(before) {
+        let (_, v) = get_json(&fx.state, url).await;
+        let new = v.pointer(field).and_then(Value::as_f64).unwrap();
+        if old <= 0.0 || (new / old - 10.0).abs() > 0.01 {
+            stale.push(format!("{url}: {old} -> {new}"));
+        }
+    }
+    assert!(stale.is_empty(), "{stale:#?}");
 }
 
 #[tokio::test]
@@ -1158,4 +1345,264 @@ async fn day_endpoint_rejects_bad_date() {
     // 10 chars but malformed (slashes, not dashes) must now be rejected too.
     let (status, _body) = get_json(&fx.state, "/api/day?date=2026/05/25").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A session that switched models costs the sum over its models and is
+/// labelled with the one that billed the most tokens — in the list and in
+/// the export alike.
+#[tokio::test]
+async fn session_cost_and_model_cover_every_model_used() {
+    let fx = setup_with_jsonl(&[
+        user("u1", "2026-04-10T00:00:00Z", "go"),
+        assistant("a1", "2026-04-10T00:00:01Z", "claude-opus-4-7", 100),
+        assistant("a2", "2026-04-10T00:00:02Z", "claude-haiku-4-5", 4_000),
+        assistant("a3", "2026-04-10T00:00:03Z", "claude-haiku-4-5", 4_000),
+        assistant("a4", "2026-04-10T00:00:04Z", "claude-sonnet-4-6", 7_000),
+    ]);
+    let (_, models) = get_json(&fx.state, "/api/by-model").await;
+    let expected: f64 = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["cost_usd"].as_f64().unwrap())
+        .sum();
+    assert!(expected > 0.0);
+
+    for path in ["/api/sessions", "/api/export.json"] {
+        let (status, body) = get_json(&fx.state, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let row = &body.as_array().unwrap()[0];
+        assert_eq!(row["model"], "claude-haiku-4-5", "{path}");
+        let cost = row["cost_usd"].as_f64().unwrap();
+        // by-model rounds each row to four decimals.
+        assert!((cost - expected).abs() < 5e-4, "{path}: {cost} {expected}");
+    }
+}
+
+/// `cost_estimated` marks a session as soon as one of its models has no
+/// published price of its own.
+#[tokio::test]
+async fn session_cost_is_flagged_when_one_model_is_unlisted() {
+    for (second, estimated) in [("claude-opus-9-9", true), ("claude-haiku-4-5", false)] {
+        let fx = setup_with_jsonl(&[
+            user("u1", "2026-04-10T00:00:00Z", "go"),
+            assistant("a1", "2026-04-10T00:00:01Z", second, 100),
+            assistant("a2", "2026-04-10T00:00:02Z", "claude-opus-4-7", 100),
+        ]);
+        let (_, body) = get_json(&fx.state, "/api/sessions").await;
+        assert_eq!(body[0]["cost_estimated"], estimated, "{second}: {body}");
+    }
+}
+
+/// One stream event per stored key, in a fixed order. The two reset times are
+/// stored and echoed without an event.
+#[tokio::test]
+async fn preferences_publish_one_event_per_key() {
+    let fx = setup_with_jsonl(&[]);
+    let mut events = fx.state.events.subscribe();
+    let (status, body) = post_json(
+        &fx.state,
+        "/api/preferences",
+        &json!({
+            "limits_5h_cap_override": null,
+            "theme": "dim",
+            "limits_weekly_reset_at": null,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for key in ["theme", "limits_5h_cap_override", "limits_weekly_reset_at"] {
+        assert!(body.get(key).is_some(), "response lost `{key}`: {body}");
+    }
+    let mut seen = Vec::new();
+    while let Ok(e) = events.try_recv() {
+        assert_eq!(e["type"], "preferences");
+        seen.push(e.clone());
+    }
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen[0].to_string().contains("theme"), "{seen:?}");
+    assert!(
+        seen[1].to_string().contains("limits_5h_cap_override"),
+        "{seen:?}"
+    );
+}
+
+/// Report routes no other test calls: each answers 200 with the fields its
+/// view reads.
+#[tokio::test]
+async fn report_routes_keep_their_shape() {
+    let fx = setup_with_jsonl(&[
+        user("u1", "2026-04-10T00:00:00Z", "go"),
+        assistant("a1", "2026-04-10T00:00:01Z", "claude-opus-4-7", 100),
+    ]);
+    for (path, keys) in [
+        ("/api/tool-costs", &["days", "tools"][..]),
+        ("/api/cache-stats", &["days"]),
+        (
+            "/api/burn-rate",
+            &["window_days", "avg_daily_cost_usd", "mtd_cost_usd", "plan"],
+        ),
+        (
+            "/api/budget-alerts",
+            &["thresholds", "muted", "newly_crossed", "month"],
+        ),
+        (
+            "/api/budget-alerts/config",
+            &["thresholds", "muted", "state"],
+        ),
+        ("/api/openapi.json", &["openapi", "paths"]),
+    ] {
+        let (status, body) = get_json(&fx.state, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        for k in keys {
+            assert!(body.get(k).is_some(), "{path} lost `{k}`: {body}");
+        }
+    }
+    for path in [
+        "/api/verbosity",
+        "/api/anomalies",
+        "/api/model_efficiency",
+        "/api/activity",
+        "/api/tips",
+        "/api/loops",
+        "/api/budget/projects",
+        "/api/budget/history",
+        "/api/remote-sources",
+        "/api/cache-stats/sessions?date=2026-04-10",
+    ] {
+        let (status, body) = get_json(&fx.state, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert!(body.is_array(), "{path} is no longer a list: {body}");
+    }
+}
+
+#[tokio::test]
+async fn sessions_order_by_cost_ranks_before_the_limit() {
+    let mut records = Vec::new();
+    // The most expensive session is the oldest one.
+    for (i, output) in [90_000, 10, 50_000, 10, 20].into_iter().enumerate() {
+        let mut r = assistant(
+            &format!("a{i}"),
+            &format!("2026-04-1{i}T00:00:00Z"),
+            "claude-opus-4-7",
+            output,
+        );
+        r["sessionId"] = json!(format!("s{i}"));
+        records.push(r);
+    }
+    let fx = setup_with_jsonl(&records);
+    let ids = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["session_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (status, top) = get_json(&fx.state, "/api/sessions?order=cost&limit=4").await;
+    assert_eq!(status, StatusCode::OK);
+    // Equal costs keep the recent one first.
+    assert_eq!(ids(&top), ["s0", "s2", "s4", "s3"]);
+    let (_, recent) = get_json(&fx.state, "/api/sessions?limit=2").await;
+    assert_eq!(ids(&recent), ["s4", "s3"]);
+}
+
+#[tokio::test]
+async fn uploads_over_two_megabytes_reach_the_database_routes_only() {
+    let fx = setup_with_jsonl(&[]);
+    let big = vec![b'x'; 3 * 1024 * 1024];
+    let (status, body) = post_bytes(&fx.state, "/api/import.db", big.clone(), &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("not a SQLite database"));
+
+    let mut blob = make_synthetic_db();
+    blob.resize(3 * 1024 * 1024, 0);
+    let (status, _) = post_bytes(
+        &fx.state,
+        "/api/sources/add",
+        blob,
+        &[("X-Source-Filename", "big.db")],
+    )
+    .await;
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let long = json!({ "plan": "x".repeat(3 * 1024 * 1024) });
+    let (status, _) = post_json(&fx.state, "/api/plan", &long).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn remote_source_input_errors_are_client_errors() {
+    let fx = setup_with_jsonl(&[]);
+    let url = "/api/remote-sources";
+    let ok = json!({ "label": "desk", "base_url": "http://127.0.0.1:9" });
+    for bad in [
+        json!({ "label": "  ", "base_url": "http://127.0.0.1:9" }),
+        json!({ "label": "desk", "base_url": "/" }),
+        json!({ "label": "desk", "base_url": "  " }),
+        json!({ "label": "desk", "base_url": "not a url" }),
+        json!({ "label": "desk", "base_url": "ftp://127.0.0.1" }),
+        json!({ "label": "desk", "base_url": "http://" }),
+    ] {
+        let (status, body) = post_json(&fx.state, url, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("base_url"));
+    }
+    let (status, row) = post_json(&fx.state, url, &ok).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_json(&fx.state, url, &ok).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "same address twice");
+    let spaced = json!({ "label": "desk", "base_url": " http://127.0.0.1:9/ " });
+    let (status, _) = post_json(&fx.state, url, &spaced).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "same address, spaced");
+
+    let (status, _) = post_json(&fx.state, &format!("{url}/999/sync"), &json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let id = row["id"].as_i64().unwrap();
+    post_json(
+        &fx.state,
+        &format!("{url}/{id}/toggle"),
+        &json!({ "enabled": false }),
+    )
+    .await;
+    let (status, _) = post_json(&fx.state, &format!("{url}/{id}/sync"), &json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "disabled source");
+}
+
+#[tokio::test]
+async fn day_lists_equal_costs_in_one_order() {
+    let mut records = Vec::new();
+    for i in 0..12 {
+        let mut r = assistant(
+            &format!("a{i}"),
+            "2026-04-10T05:00:00Z",
+            "claude-opus-4-7",
+            50,
+        );
+        r["sessionId"] = json!(format!("s{i:02}"));
+        records.push(r);
+    }
+    let fx = setup_with_jsonl(&records);
+    let conn = rusqlite::Connection::open(fx.state.db_path.as_ref()).unwrap();
+    conn.execute(
+        "UPDATE messages SET project_slug = 'p' || session_id, model = 'm' || session_id",
+        [],
+    )
+    .unwrap();
+    let (_, day) = get_json(&fx.state, "/api/day?date=2026-04-10").await;
+    for (list, key) in [
+        ("sessions", "id"),
+        ("by_project", "key"),
+        ("by_model", "key"),
+    ] {
+        let got: Vec<&str> = day[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[key].as_str().unwrap())
+            .collect();
+        let mut want = got.clone();
+        want.sort_unstable();
+        assert_eq!(got.len(), 12, "{list}");
+        assert_eq!(got, want, "{list}");
+    }
 }

@@ -247,7 +247,7 @@ export const Tips = () => {
     });
     try {
       await Promise.all(keys.map(postDismiss));
-      if (window.RELOAD_DATA) window.RELOAD_DATA();
+      if (window.RELOAD_KEYS) window.RELOAD_KEYS(["tips"]).catch(() => {});
     } catch (_) {
       // Restore the card so the dismissal isn't lost silently.
       setDismissed((prev) => {

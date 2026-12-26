@@ -21,3 +21,10 @@ export const fmtTokens = (n) => {
 };
 
 export const fmtPct = (n) => ((n || 0) * 100).toFixed(1) + "%";
+
+/** Used share of a `/api/limits` window, 0 to 100; null when the plan has no cap
+ *  or the live value was never fetched. */
+export const limitPercent = (win) => {
+  if (!win || (win.source === "server" ? win.anchor == null : win.cap == null)) return null;
+  return Math.max(0, Math.min(100, (win.pct_used || 0) * 100));
+};

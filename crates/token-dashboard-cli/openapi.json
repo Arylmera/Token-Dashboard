@@ -3,7 +3,7 @@
   "info": {
     "title": "Token Dashboard API",
     "version": "4.0.0",
-    "description": "Local HTTP API for the Token Dashboard. Reads `~/.claude/projects/` JSONL transcripts into SQLite, exposes per-prompt cost analytics, tool/file heatmaps, subagent attribution, cache analytics, project comparisons, and a rule-based tips engine. Everything runs locally; no auth, no telemetry. The only outbound network call is the user-initiated `POST /api/limits/sync_oauth` probe to api.anthropic.com.",
+    "description": "Local HTTP API for the Token Dashboard. Reads `~/.claude/projects/` JSONL transcripts into SQLite, exposes per-prompt cost analytics, tool/file heatmaps, subagent attribution, cache analytics, project comparisons, and a rule-based tips engine. Everything runs locally; no auth, no telemetry. Outbound calls: the rate-limit probe to api.anthropic.com (`POST /api/limits/sync_oauth`, also run at startup and after scans once `limits_enabled` is true and `limits_source` is `oauth`; both are off by default), the refresh of an expired Claude Code login at platform.claude.com, and pulls from the remote sources you add.",
     "license": { "name": "MIT" }
   },
   "servers": [
@@ -334,6 +334,12 @@
         "in": "query",
         "schema": { "type": "string", "format": "date-time" },
         "description": "Exclusive upper-bound timestamp filter"
+      },
+      "Provider": {
+        "name": "provider",
+        "in": "query",
+        "schema": { "type": "string" },
+        "description": "Provider id, a comma-separated list, or `all` (the default)"
       }
     }
   },
@@ -351,7 +357,8 @@
         "summary": "Top-line totals + cost",
         "parameters": [
           { "$ref": "#/components/parameters/Since" },
-          { "$ref": "#/components/parameters/Until" }
+          { "$ref": "#/components/parameters/Until" },
+          { "$ref": "#/components/parameters/Provider" }
         ],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Overview" } } } } }
       }
@@ -360,7 +367,7 @@
       "get": {
         "tags": ["read"],
         "summary": "Per-project aggregation",
-        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }],
+        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }, { "$ref": "#/components/parameters/Provider" }],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectRow" } } } } } }
       }
     },
@@ -368,7 +375,7 @@
       "get": {
         "tags": ["read"],
         "summary": "Per-tool calls + result-token estimates",
-        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }],
+        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }, { "$ref": "#/components/parameters/Provider" }],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ToolRow" } } } } } }
       }
     },
@@ -376,7 +383,7 @@
       "get": {
         "tags": ["read"],
         "summary": "Per-day token stack",
-        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }],
+        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }, { "$ref": "#/components/parameters/Provider" }],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/DailyRow" } } } } } }
       }
     },
@@ -384,7 +391,7 @@
       "get": {
         "tags": ["read"],
         "summary": "Per-model totals",
-        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }],
+        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }, { "$ref": "#/components/parameters/Provider" }],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ModelRow" } } } } } }
       }
     },
@@ -393,7 +400,8 @@
         "tags": ["read"],
         "summary": "Per-hour token + cost slots, oldest-first",
         "parameters": [
-          { "name": "hours", "in": "query", "schema": { "type": "integer", "default": 24, "minimum": 1 } }
+          { "name": "hours", "in": "query", "schema": { "type": "integer", "default": 24, "minimum": 1 } },
+          { "$ref": "#/components/parameters/Provider" }
         ],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/HourlySlot" } } } } } }
       }
@@ -403,7 +411,8 @@
         "tags": ["read"],
         "summary": "Turn counts bucketed by local weekday + hour (activity heatmap)",
         "parameters": [
-          { "name": "days", "in": "query", "schema": { "type": "integer", "default": 7, "minimum": 1 } }
+          { "name": "days", "in": "query", "schema": { "type": "integer", "default": 7, "minimum": 1 } },
+          { "$ref": "#/components/parameters/Provider" }
         ],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/HeatmapCell" } } } } } }
       }
@@ -412,7 +421,7 @@
       "get": {
         "tags": ["read"],
         "summary": "Plan / execute / other apportionment",
-        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }],
+        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }, { "$ref": "#/components/parameters/Provider" }],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PhaseSplit" } } } } }
       }
     },
@@ -422,7 +431,11 @@
         "summary": "Expensive user prompts joined to assistant turn",
         "parameters": [
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 50 } },
-          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["tokens", "recent"], "default": "tokens" } }
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["tokens", "recent"], "default": "tokens" } },
+          { "$ref": "#/components/parameters/Since" },
+          { "$ref": "#/components/parameters/Until" },
+          { "name": "q", "in": "query", "schema": { "type": "string" }, "description": "only prompts that contain this text" },
+          { "$ref": "#/components/parameters/Provider" }
         ],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/PromptRow" } } } } } }
       }
@@ -431,19 +444,21 @@
       "get": {
         "tags": ["read"],
         "summary": "Per-skill invocation + cost estimates",
-        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }],
+        "parameters": [{ "$ref": "#/components/parameters/Since" }, { "$ref": "#/components/parameters/Until" }, { "$ref": "#/components/parameters/Provider" }],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/SkillRow" } } } } } }
       }
     },
     "/api/sessions": {
       "get": {
         "tags": ["read"],
-        "summary": "Recent sessions with cost / model / tags",
+        "summary": "Sessions with cost / model / tags, latest first or most expensive first",
         "parameters": [
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } },
+          { "name": "order", "in": "query", "description": "`cost` ranks by spend; the default is the latest activity first", "schema": { "type": "string", "enum": ["cost"] } },
           { "$ref": "#/components/parameters/Since" },
           { "$ref": "#/components/parameters/Until" },
-          { "name": "tag", "in": "query", "schema": { "type": "string" } }
+          { "name": "tag", "in": "query", "schema": { "type": "string" } },
+          { "$ref": "#/components/parameters/Provider" }
         ],
         "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/SessionRow" } } } } } }
       }
@@ -714,7 +729,13 @@
     "/api/export.csv": {
       "get": {
         "tags": ["io"],
-        "summary": "Sessions CSV download",
+        "summary": "Sessions CSV download (at most 10000 rows)",
+        "parameters": [
+          { "$ref": "#/components/parameters/Since" },
+          { "$ref": "#/components/parameters/Until" },
+          { "name": "tag", "in": "query", "schema": { "type": "string" }, "description": "only sessions with this tag" },
+          { "$ref": "#/components/parameters/Provider" }
+        ],
         "responses": { "200": { "description": "OK", "content": { "text/csv": { "schema": { "type": "string" } } } } }
       }
     },
@@ -743,6 +764,185 @@
           "400": { "description": "not SQLite / missing required tables" },
           "413": { "description": "upload too large" }
         }
+      }
+    },
+    "/api/day": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Everything recorded on one day",
+        "parameters": [{"name": "date", "in": "query", "required": true, "description": "YYYY-MM-DD", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "400": {"description": "date must be YYYY-MM-DD"}}
+      }
+    },
+    "/api/burn-rate": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Spend rate and projections",
+        "parameters": [{"name": "window_days", "in": "query", "required": false, "description": "1 to 90, default 7", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/anomalies": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Sessions with an unusual cost for their project",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}, {"name": "k", "in": "query", "required": false, "description": "z-score threshold, at least 0.5, default 3", "schema": {"type": "number"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/model_efficiency": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Cost and output per model",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/tool-costs": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Estimated cost per tool",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/verbosity": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Long prompts that got a very short answer",
+        "parameters": [{"name": "min_chars", "in": "query", "required": false, "description": "1 to 1000000, default 200", "schema": {"type": "integer"}}, {"name": "top", "in": "query", "required": false, "description": "1 to 500, default 50", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/tags-summary": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Sessions, tokens and cost per tag",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/cache-stats": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Prompt-cache hit rate and savings per day",
+        "parameters": [{"name": "days", "in": "query", "required": false, "description": "1 to 365, default 30", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/cache-stats/sessions": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Cache use of one day by session",
+        "parameters": [{"name": "date", "in": "query", "required": true, "description": "YYYY-MM-DD", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}, "400": {"description": "date must be YYYY-MM-DD"}}
+      }
+    },
+    "/api/budget/history": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Spend against budget by month",
+        "parameters": [{"name": "months", "in": "query", "required": false, "description": "1 to 36, default 6", "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      }
+    },
+    "/api/budget/projects": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Month-to-date spend and cap per project",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Set the monthly cap of a project; without a positive amount, clear it",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"slug": {"type": "string"}, "amount": {"type": "number"}}, "required": ["slug"]}}}},
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/budget-alerts": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Check the budget thresholds now; records the ones that fire",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/budget-alerts/config": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Alert thresholds and muted ones",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Change alert thresholds (omitted fields stay)",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"thresholds": {"type": "array", "items": {"type": "integer"}}, "muted": {"type": "array", "items": {"type": "integer"}}}}}}},
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/sync/snapshot": {
+      "get": {
+        "tags": ["io"],
+        "summary": "Usage rows for another machine; needs `Authorization: Bearer <token>`",
+        "parameters": [{"name": "since", "in": "query", "required": false, "description": "ISO 8601; omit for the full history", "schema": {"type": "string"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "401": {"description": "bearer token mismatch"}, "503": {"description": "sharing is off"}}
+      }
+    },
+    "/api/sync/host": {
+      "get": {
+        "tags": ["read"],
+        "summary": "State of \"share this machine\"",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Turn sharing on or off",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"enabled": {"type": "boolean"}, "port": {"type": "integer"}, "token": {"type": "string"}}, "required": ["enabled"]}}}},
+        "responses": {"400": {"description": "no token set, or the port cannot be opened"}, "200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+      }
+    },
+    "/api/remote-sources": {
+      "get": {
+        "tags": ["read"],
+        "summary": "Machines this one pulls from",
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
+      },
+      "post": {
+        "tags": ["write"],
+        "summary": "Add a machine",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"label": {"type": "string"}, "base_url": {"type": "string"}, "bearer": {"type": "string"}}, "required": ["label", "base_url"]}}}},
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "400": { "description": "empty label, no http(s) address, or an address already in the list", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }}
+      }
+    },
+    "/api/remote-sources/{id}": {
+      "delete": {
+        "tags": ["write"],
+        "summary": "Remove a machine",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"204": {"description": "Done"}}
+      }
+    },
+    "/api/remote-sources/{id}/toggle": {
+      "post": {
+        "tags": ["write"],
+        "summary": "Enable or disable a machine",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}}}},
+        "responses": {"204": {"description": "Done"}}
+      }
+    },
+    "/api/remote-sources/{id}/sync": {
+      "post": {
+        "tags": ["io"],
+        "summary": "Pull from a machine now",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "400": { "description": "the machine is switched off", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }, "404": { "description": "unknown machine", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }}
+      }
+    },
+    "/api/export.json": {
+      "get": {
+        "tags": ["io"],
+        "summary": "Sessions JSON download (at most 10000 rows)",
+        "parameters": [{"$ref": "#/components/parameters/Since"}, {"$ref": "#/components/parameters/Until"}, {"name": "tag", "in": "query", "required": false, "description": "only sessions with this tag", "schema": {"type": "string"}}, { "$ref": "#/components/parameters/Provider" }],
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "array", "items": {"type": "object"}}}}}}
       }
     },
     "/api/openapi.json": {

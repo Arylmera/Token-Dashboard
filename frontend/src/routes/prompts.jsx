@@ -4,6 +4,7 @@ import { fmtCost, fmtTokens } from "../format.js";
 import { Label, ModelBadge } from "../components/atoms.jsx";
 import { SortHeader, useSortable } from "../components/sortable.jsx";
 import { displayProject } from "../project-name.js";
+import { rowAction } from "../row-action.js";
 
 // /api/verbosity returns prompts where input chars vastly exceed output tokens
 // — the long-prompt-tiny-reply pattern. Mixed units (chars vs tokens) is the
@@ -11,18 +12,24 @@ import { displayProject } from "../project-name.js";
 const VerbosityList = () => {
   const [rows, setRows] = useState([]);
   const [minChars, setMinChars] = useState(200);
+  // The report reads every prompt, so it waits for a pause in the typing.
+  const [asked, setAsked] = useState(minChars);
+  useEffect(() => {
+    const timer = setTimeout(() => setAsked(minChars), 300);
+    return () => clearTimeout(timer);
+  }, [minChars]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setErr(null);
-    fetch(`/api/verbosity?min_chars=${minChars}&top=50`)
+    fetch(`/api/verbosity?min_chars=${asked}&top=50`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((data) => { if (!cancelled) { setRows(Array.isArray(data) ? data : []); setLoading(false); } })
       .catch((e) => { if (!cancelled) { setErr(String(e)); setLoading(false); } });
     return () => { cancelled = true; };
-  }, [minChars]);
+  }, [asked]);
   return (
     <section className="a-card">
       <div className="a-card-head">
@@ -162,8 +169,8 @@ export const Prompts = () => {
           <tbody>
             {sorted.map((p) => (
               <React.Fragment key={p.id}>
-                <tr className="clickable" onClick={() => setOpenId(openId === p.id ? null : p.id)}>
-                  <td style={{ maxWidth: 380, color: "var(--bone)" }}>
+                <tr className="clickable" {...rowAction(() => setOpenId(openId === p.id ? null : p.id))}>
+                  <td style={{ maxWidth: 380, color: "var(--bone)", overflowWrap: "anywhere" }}>
                     <span style={{ marginRight: 6, color: "var(--gull)" }}>{openId === p.id ? "▾" : "▸"}</span>
                     {p.preview}
                   </td>

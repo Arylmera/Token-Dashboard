@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { applyThemeClass, themeIndexFromId, themeIndexFromStorage } from "./theme.js";
+import { limitPercent } from "./format.js";
 
 // Compact always-on-top widget. Tile contents are driven by the
 // `widget_metrics` preference (see Settings → Widget tiles). The widget
@@ -58,25 +59,18 @@ const useMockData = () => {
   return snap;
 };
 
+// api-client refetches the preferences on their stream event and announces the
+// new MOCK_DATA, so the widget needs no request or stream of its own.
 const usePrefs = () => {
-  const [prefs, setPrefs] = useState(null);
+  const [prefs, setPrefs] = useState(() => window.MOCK_DATA?.prefs ?? null);
   useEffect(() => {
-    let cancelled = false;
-    const load = () => fetch("/api/preferences")
-      .then((r) => r.json())
-      .then((d) => { if (!cancelled) setPrefs(d); })
-      .catch(() => {});
-    load();
-    // Re-read on preference SSE events (cheap, single endpoint).
-    let es = null;
-    try {
-      es = new EventSource("/api/stream");
-      es.addEventListener("preferences", load);
-    } catch (_) {}
-    return () => {
-      cancelled = true;
-      if (es) { try { es.close(); } catch (_) {} }
-    };
+    const read = () => { const p = window.MOCK_DATA?.prefs; if (p) setPrefs(p); };
+    read();
+    window.addEventListener("td:data", read);
+    // The first load asked for the preferences before the stream was up: a
+    // change made in between reached nobody, so ask once more.
+    window.RELOAD_STATIC?.().catch(() => {});
+    return () => window.removeEventListener("td:data", read);
   }, []);
   return prefs;
 };
@@ -140,8 +134,8 @@ const useAutoResize = (rootRef, win, depKey) => {
 
 // Mirror the main window's theme. The backend preferences DB is the
 // source of truth (Tauri's webview origin changes per launch, so
-// localStorage isn't reliable across runs). usePrefs already fetches and
-// SSE-refreshes /api/preferences; we just re-apply whenever prefs.theme
+// localStorage isn't reliable across runs). usePrefs follows the shared
+// data, which the stream keeps fresh; we just re-apply whenever prefs.theme
 // changes. localStorage is a fallback for the first paint before prefs
 // arrive.
 // Mirror the main window's translucency. Toggles `.is-glass` on the
@@ -417,10 +411,10 @@ const PeakHourTile = ({ peak }) => {
 
 const FiveHourLimitTile = ({ limits }) => {
   const five = limits && limits.five_hour;
-  if (!five) {
+  const pct = limitPercent(five);
+  if (pct == null) {
     return <Tile label="5h limit" value="—" sub="not synced" />;
   }
-  const pct = Math.max(0, Math.min(100, Number(five.percent_used) || 0));
   const tone = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "good";
   return (
     <div className={`td-w-kpi td-w-kpi-bar tone-${tone}`}>

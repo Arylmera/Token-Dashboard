@@ -39,7 +39,9 @@ export const NavRail = ({ tab, setTab, level = 1, themeId }) => {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawerOpen]);
 
-  const NavList = ({ inDrawer }) => (
+  // A function, not a component: a component declared here would be a new type
+  // on every render, which remounts the buttons and drops keyboard focus.
+  const navList = (inDrawer) => (
     <nav className="a-rail-nav" aria-label="Primary">
       {items.map((it) => {
         const label = tc?.nav?.[it.id] ?? it.label;
@@ -90,13 +92,13 @@ export const NavRail = ({ tab, setTab, level = 1, themeId }) => {
             ))}
           </div>
         </div>
-        <NavList inDrawer={false} />
+        {navList(false)}
       </aside>
 
       {drawerOpen && (
         <div className="a-rail-scrim" onClick={() => setDrawerOpen(false)}>
           <aside className="a-rail-drawer is-expanded" onClick={(e) => e.stopPropagation()}>
-            <NavList inDrawer={true} />
+            {navList(true)}
           </aside>
         </div>
       )}
