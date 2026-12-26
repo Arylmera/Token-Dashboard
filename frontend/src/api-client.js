@@ -132,6 +132,12 @@ let _bootstrap = null;     // its promise while in flight
 const _urls = {};
 const _failed = new Map();
 
+// The backend works. The freshness clock listens to this and not to td:data,
+// which also announces a load that failed.
+function _signAlive() {
+  try { window.dispatchEvent(new CustomEvent("td:alive")); } catch (_) {}
+}
+
 // Never rejects: a failed request leaves the other answers in place and shows
 // in MOCK_DATA.loadError.
 async function _fetchKeys(keys, ctx) {
@@ -143,6 +149,7 @@ async function _fetchKeys(keys, ctx) {
     if (!byUrl.has(url)) byUrl.set(url, j(url));
     return byUrl.get(url);
   };
+  let answered = false;
   const tasks = keys.map(async (k) => {
     const entry = REG.find((e) => e.key === k);
     const turn = _asked[k] = (_asked[k] || 0) + 1;
@@ -150,6 +157,7 @@ async function _fetchKeys(keys, ctx) {
     const url = entry.url(ctx);
     try {
       const v = await get(url);
+      answered = true;
       if (stale()) return;
       _landed[k] = turn;
       _urls[k] = url;
@@ -158,17 +166,25 @@ async function _fetchKeys(keys, ctx) {
       _fetchedAt[k] = Date.now();
     } catch (err) {
       if (stale()) return;
-      if (entry.fallback) {
-        _cache[k] = entry.fallback();
+      const error = String((err && err.message) || err);
+      if (_urls[k] === url) {
+        _failed.set(k, error); // the last answer stays, and is out of date
         return;
       }
-      _failed.set(k, String((err && err.message) || err));
       // Figures of another range must not stay under the new title.
-      if (_urls[k] !== url) delete _cache[k];
+      delete _urls[k];
+      if (entry.fallback) {
+        _cache[k] = entry.fallback();
+        _failed.delete(k);
+      } else {
+        delete _cache[k];
+        _failed.set(k, error);
+      }
     }
   });
   await Promise.all(tasks);
   _cache.loadError = [..._failed.values()][0] || null;
+  if (answered) _signAlive();
 }
 
 function _ctx(range) {
@@ -352,7 +368,7 @@ function _onPayload(payload) {
       break;
     case "scan_idle":
       // Nothing new: the figures on the page are current.
-      try { window.dispatchEvent(new CustomEvent("td:alive")); } catch (_) {}
+      _signAlive();
       break;
     case "remote_sync_complete":
       // Rows from another machine can be of any date, and the event lists

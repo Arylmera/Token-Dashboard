@@ -15,7 +15,7 @@ export const fmtFreshness = (ms) => {
   return { label: m < 60 ? `stale ${m}m` : "stale 1h+", stale: true };
 };
 
-/** Label for the last sign of life of the backend: new data, or an idle scan. */
+/** Label for the last sign of life of the backend: an answer, or an idle scan. */
 export const useFreshness = () => {
   const [stamp, setStamp] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
@@ -25,11 +25,9 @@ export const useFreshness = () => {
       setStamp(t);
       setNow(t);
     };
-    window.addEventListener("td:data", onSign);
     window.addEventListener("td:alive", onSign);
     const id = setInterval(() => setNow(Date.now()), 5000);
     return () => {
-      window.removeEventListener("td:data", onSign);
       window.removeEventListener("td:alive", onSign);
       clearInterval(id);
     };

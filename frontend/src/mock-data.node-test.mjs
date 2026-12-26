@@ -263,7 +263,7 @@ test("changed preferences reach MOCK_DATA with a td:data event", async () => {
   sources[0].emit("preferences");
   await settle();
   assert.deepEqual(data().prefs, { theme: "forge" });
-  assert.deepEqual(events, ["td:data"]);
+  assert.deepEqual(events, ["td:alive", "td:data"]);
 });
 
 test("RELOAD_STATIC recovers the preferences after a failed first load", async () => {
@@ -422,4 +422,20 @@ test("an idle scan reports a sign of life and loads nothing", async () => {
 test("a synced prompt says where its text is", async () => {
   const { data } = await boot({ "/api/prompts": [{ user_uuid: "u", prompt_text: "", prompt_chars: 9 }] });
   assert.equal(data().prompts[0].preview, "(text on the other machine)");
+});
+
+test("a dead server gives no sign of life and keeps every figure", async () => {
+  const { data, events } = await boot({ "/api/tags": ["x"] });
+  assert.deepEqual(data().tags, ["x"]);
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => { throw new Error("connection refused"); };
+  events.length = 0;
+  await window.RELOAD_DATA();
+  assert.deepEqual(events, ["td:data"], "the page shows the error, the clock goes on");
+  assert.deepEqual(data().tags, ["x"]);
+  assert.match(data().loadError, /refused/);
+  globalThis.fetch = real;
+  await window.RELOAD_DATA();
+  assert.ok(events.includes("td:alive"));
+  assert.equal(data().loadError, null);
 });
