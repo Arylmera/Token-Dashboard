@@ -239,3 +239,53 @@ fn a_reread_keeps_the_rows_of_a_missing_transcript() {
     assert_eq!(stats.messages, 3, "the transcript on disk was read again");
     assert_eq!(dump(), before);
 }
+
+/// Two files can hold the same answer, one of them only its first line (a copy
+/// or a restored backup). The last line in time stays, whatever is read last.
+#[test]
+fn a_partial_copy_does_not_replace_the_last_line() {
+    for full_is_gone in [false, true] {
+        let fx = setup();
+        let full = jsonl_path(&fx);
+        let mut second = assistant_with_tool_use("a2", "msg-a", "2026-04-10T00:00:02Z", 500);
+        second["message"]["content"][0]["id"] = json!("tu2");
+        let first = assistant_with_tool_use("a1", "msg-a", "2026-04-10T00:00:01Z", 5);
+        write_jsonl(&full, &[first.clone(), second]);
+        scan_dir(&fx.proj_root, &fx.db).unwrap();
+        let copy = fx.proj_root.join("zcopy");
+        fs::create_dir_all(&copy).unwrap();
+        write_jsonl(&copy.join("s1.jsonl"), &[first]);
+        if full_is_gone {
+            fs::remove_file(&full).unwrap();
+        }
+        let conn = Connection::open(&fx.db).unwrap();
+        // As stored by 5.1.14, which lost the call of the first line.
+        conn.execute("DELETE FROM tool_calls WHERE use_id = 'tu1'", [])
+            .unwrap();
+        conn.execute("DELETE FROM files", []).unwrap();
+        scan_dir(&fx.proj_root, &fx.db).unwrap();
+        let got: (i64, String, i64, String, i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), uuid, output_tokens, project_slug, \
+                        json_array_length(tool_calls_json), \
+                        (SELECT COUNT(*) FROM tool_calls WHERE message_uuid = 'a2') FROM messages",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            got,
+            (1, "a2".into(), 500, "C--work-sample".into(), 2, 2),
+            "full_is_gone={full_is_gone}"
+        );
+    }
+}

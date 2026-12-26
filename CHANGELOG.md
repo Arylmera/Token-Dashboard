@@ -95,6 +95,8 @@ human-curated highlights.
   different lines of it.
 - `scripts/reread-history.py` reads all transcripts again, once, to recover
   the tool calls that earlier versions lost. It makes a checked backup first.
+- A partial copy of a transcript no longer replaces the final figures of an
+  answer.
 
 ## [5.1.14] - 2026-12-25
 

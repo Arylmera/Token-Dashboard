@@ -56,6 +56,12 @@ INSERT INTO tool_calls (
 const DELETE_UNNAMED_TOOLS: &str = "DELETE FROM tool_calls WHERE message_uuid=? AND use_id IS NULL";
 const DELETE_TOOL: &str = "DELETE FROM tool_calls WHERE message_uuid=? AND use_id=?";
 
+/// The stored line of an answer that is later than the given one.
+const LATER_LINE: &str = "SELECT uuid FROM messages \
+    WHERE session_id = ?1 AND message_id = ?2 AND uuid != ?3 \
+      AND (timestamp, output_tokens) > (?4, ?5) \
+    ORDER BY timestamp DESC, output_tokens DESC LIMIT 1";
+
 const SUMMARIZE_TOOLS: &str = r#"
 UPDATE messages SET tool_calls_json = (
   SELECT json_group_array(json_object('name', tool_name, 'target', target)) FROM (
@@ -196,10 +202,52 @@ fn ingest_record(
         Some(serde_json::to_string(&summary).unwrap_or_else(|_| "[]".into()))
     };
 
-    let superseded = match message_id.as_deref() {
-        Some(mid) => evict_prior_snapshots(conn, &session_id, mid, &uuid)?,
-        None => false,
-    };
+    // A line that is read again, or from a partial copy of the file, can be
+    // older than the stored one. That one stays, with the calls of this line.
+    if let Some(mid) = message_id.as_deref() {
+        let last: Option<String> = conn
+            .prepare_cached(LATER_LINE)?
+            .query_row(
+                params![session_id, mid, uuid, timestamp, output_tokens],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(last) = last {
+            evict_prior_snapshots(conn, &session_id, mid, &last)?;
+            let tool_count = tools.len() as u64;
+            for (tool_name, target, use_id, result_tokens, is_error) in tools {
+                let known = use_id.is_none()
+                    || conn
+                        .prepare_cached(
+                            "SELECT EXISTS (SELECT 1 FROM tool_calls \
+                             WHERE message_uuid = ? AND use_id = ?)",
+                        )?
+                        .query_row(params![last, use_id], |r| r.get(0))?;
+                if known {
+                    continue;
+                }
+                conn.prepare_cached(INSERT_TOOL)?.execute(named_params! {
+                    ":message_uuid": last,
+                    ":session_id": session_id,
+                    ":project_slug": project_slug,
+                    ":tool_name": tool_name,
+                    ":target": target,
+                    ":use_id": use_id,
+                    ":result_tokens": result_tokens,
+                    ":is_error": is_error,
+                    ":timestamp": timestamp,
+                })?;
+            }
+            summarize_tools(conn, &last)?;
+            return Ok(Some(IngestSummary {
+                session_id,
+                timestamp,
+                model,
+                tool_count,
+            }));
+        }
+        evict_prior_snapshots(conn, &session_id, mid, &uuid)?;
+    }
 
     // `prepare_cached` throughout: preparing the insert also compiles every
     // trigger on `messages`, far more work than running it.
@@ -255,9 +303,14 @@ fn ingest_record(
             ":timestamp": timestamp,
         })?;
     }
-    if superseded {
+    if message_id.is_some() {
         // This line named only its own calls; list those of the whole answer.
-        conn.prepare_cached(SUMMARIZE_TOOLS)?.execute([&uuid])?;
+        let stored: i64 = conn
+            .prepare_cached("SELECT COUNT(*) FROM tool_calls WHERE message_uuid = ?")?
+            .query_row([&uuid], |r| r.get(0))?;
+        if stored > tool_count as i64 {
+            summarize_tools(conn, &uuid)?;
+        }
     }
 
     Ok(Some(IngestSummary {
@@ -275,8 +328,13 @@ struct IngestSummary {
     tool_count: u64,
 }
 
-/// Replace the older lines of the same `(session_id, message_id)`; true when
-/// there were some.
+/// List the calls of a whole answer in the column that the session page reads.
+pub fn summarize_tools(conn: &Connection, uuid: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached(SUMMARIZE_TOOLS)?.execute([uuid])?;
+    Ok(())
+}
+
+/// Replace the other lines of the same `(session_id, message_id)`.
 ///
 /// Claude Code writes several JSONL lines per assistant response (one per
 /// content block, or partial → final) with identical `message.id` but distinct
@@ -288,7 +346,7 @@ pub fn evict_prior_snapshots(
     session_id: &str,
     message_id: &str,
     keep_uuid: &str,
-) -> rusqlite::Result<bool> {
+) -> rusqlite::Result<()> {
     let mut stmt = conn.prepare_cached(
         "SELECT uuid FROM messages WHERE session_id=? AND message_id=? AND uuid!=?",
     )?;
@@ -304,7 +362,7 @@ pub fn evict_prior_snapshots(
         conn.prepare_cached("DELETE FROM messages WHERE uuid=?")?
             .execute([uuid])?;
     }
-    Ok(!uuids.is_empty())
+    Ok(())
 }
 
 /// Ingest new lines from a JSONL file starting at `start_byte`.
