@@ -5,8 +5,10 @@
 //! - `(session_id, message_id)` is the dedup key, not `uuid` (CLAUDE.md).
 //! - High-water mark is the byte offset of the *last fully-parsed* line, so
 //!   a partial line mid-flush is retried on the next scan.
-//! - `INSERT OR REPLACE` on `messages` by `uuid`; `tool_calls` cleared by
-//!   `message_uuid` before reinsert so rescans are idempotent.
+//! - `INSERT OR REPLACE` on `messages` by `uuid`; a `tool_calls` row is cleared
+//!   by `(message_uuid, use_id)` before reinsert so rescans are idempotent.
+//! - An answer is written one content block per line: the kept line inherits
+//!   the tool calls of the lines it replaces.
 //! - A file is ingested in transactions of [`BATCH_ROWS`] records, each
 //!   committing its rows together with the offset they reach.
 
@@ -16,7 +18,9 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{named_params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    named_params, params, Connection, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -49,7 +53,16 @@ INSERT INTO tool_calls (
 )
 "#;
 
-const DELETE_TOOLS: &str = "DELETE FROM tool_calls WHERE message_uuid=?";
+const DELETE_UNNAMED_TOOLS: &str = "DELETE FROM tool_calls WHERE message_uuid=? AND use_id IS NULL";
+const DELETE_TOOL: &str = "DELETE FROM tool_calls WHERE message_uuid=? AND use_id=?";
+
+const SUMMARIZE_TOOLS: &str = r#"
+UPDATE messages SET tool_calls_json = (
+  SELECT json_group_array(json_object('name', tool_name, 'target', target)) FROM (
+    SELECT tool_name, target FROM tool_calls
+     WHERE message_uuid = ?1 AND tool_name != '_tool_result' ORDER BY timestamp, id)
+) WHERE uuid = ?1 AND EXISTS (SELECT 1 FROM tool_calls WHERE message_uuid = ?1)
+"#;
 
 #[derive(Debug, Clone, Default)]
 pub struct ScanStats {
@@ -183,9 +196,10 @@ fn ingest_record(
         Some(serde_json::to_string(&summary).unwrap_or_else(|_| "[]".into()))
     };
 
-    if let Some(mid) = message_id.as_deref() {
-        evict_prior_snapshots(conn, &session_id, mid, &uuid)?;
-    }
+    let superseded = match message_id.as_deref() {
+        Some(mid) => evict_prior_snapshots(conn, &session_id, mid, &uuid)?,
+        None => false,
+    };
 
     // `prepare_cached` throughout: preparing the insert also compiles every
     // trigger on `messages`, far more work than running it.
@@ -216,13 +230,19 @@ fn ingest_record(
         ":tool_calls_json": tool_calls_json,
     })?;
 
-    // tool_calls has no natural unique key; clear any prior rows for this
-    // uuid so full rescans stay idempotent instead of duplicating rows.
-    conn.prepare_cached(DELETE_TOOLS)?.execute([&uuid])?;
+    // tool_calls has no natural unique key; clear the prior rows of this line
+    // so full rescans stay idempotent instead of duplicating rows. The calls
+    // of the answer's other lines have other use ids and stay.
+    conn.prepare_cached(DELETE_UNNAMED_TOOLS)?
+        .execute([&uuid])?;
 
     let tool_count = tools.len() as u64;
     let mut insert_tool = conn.prepare_cached(INSERT_TOOL)?;
     for (tool_name, target, use_id, result_tokens, is_error) in tools {
+        if use_id.is_some() {
+            conn.prepare_cached(DELETE_TOOL)?
+                .execute(params![uuid, use_id])?;
+        }
         insert_tool.execute(named_params! {
             ":message_uuid": uuid,
             ":session_id": session_id,
@@ -234,6 +254,10 @@ fn ingest_record(
             ":is_error": is_error,
             ":timestamp": timestamp,
         })?;
+    }
+    if superseded {
+        // This line named only its own calls; list those of the whole answer.
+        conn.prepare_cached(SUMMARIZE_TOOLS)?.execute([&uuid])?;
     }
 
     Ok(Some(IngestSummary {
@@ -251,17 +275,20 @@ struct IngestSummary {
     tool_count: u64,
 }
 
-/// Remove older streaming snapshots for the same `(session_id, message_id)`.
+/// Replace the older lines of the same `(session_id, message_id)`; true when
+/// there were some.
 ///
-/// Claude Code writes 2–3 JSONL lines per assistant response (partial → final)
-/// with identical `message.id` but distinct top-level uuids. Only the final
-/// tally matches billing, so earlier snapshots must be replaced, not summed.
+/// Claude Code writes several JSONL lines per assistant response (one per
+/// content block, or partial → final) with identical `message.id` but distinct
+/// top-level uuids. Only the final tally matches billing, so earlier lines must
+/// be replaced, not summed. Their tool calls are not repeated in the last line:
+/// they move to it.
 fn evict_prior_snapshots(
     conn: &Connection,
     session_id: &str,
     message_id: &str,
     keep_uuid: &str,
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<bool> {
     let mut stmt = conn.prepare_cached(
         "SELECT uuid FROM messages WHERE session_id=? AND message_id=? AND uuid!=?",
     )?;
@@ -271,11 +298,13 @@ fn evict_prior_snapshots(
         })?
         .collect::<rusqlite::Result<_>>()?;
     for uuid in &uuids {
-        conn.prepare_cached(DELETE_TOOLS)?.execute([uuid])?;
+        conn.prepare_cached(DELETE_UNNAMED_TOOLS)?.execute([uuid])?;
+        conn.prepare_cached("UPDATE tool_calls SET message_uuid=? WHERE message_uuid=?")?
+            .execute([keep_uuid, uuid])?;
         conn.prepare_cached("DELETE FROM messages WHERE uuid=?")?
             .execute([uuid])?;
     }
-    Ok(())
+    Ok(!uuids.is_empty())
 }
 
 /// Ingest new lines from a JSONL file starting at `start_byte`.

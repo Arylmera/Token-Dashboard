@@ -16,6 +16,13 @@ human-curated highlights.
   had turned it on in 4.0.7 or later, it stays on. Otherwise limits are estimated from local
   transcripts.
 
+### Fixed
+
+- Tool calls of an answer that Claude Code writes over several transcript
+  lines are all counted. Before, each line removed the calls of the line
+  before it. This applies to newly read lines; rows already stored do not
+  change.
+
 ## [5.1.14] - 2026-12-25
 
 ### Added
