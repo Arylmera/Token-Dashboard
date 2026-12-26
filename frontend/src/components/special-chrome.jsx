@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import { useFreshness } from "../freshness.js";
 import { D } from "../data-store.js";
 import { fmtCost, fmtPct, fmtTokens } from "../format.js";
 
@@ -60,23 +61,6 @@ export const ThemeBanner = ({ themeId }) => {
   return null;
 };
 
-// ── Freshness ticker (seconds since the last data push) ───────────────────
-
-const useFreshness = () => {
-  const [stamp, setStamp] = useState(() => Date.now());
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const onData = () => { const t = Date.now(); setStamp(t); setNow(t); };
-    window.addEventListener("td:data", onData);
-    const id = setInterval(() => setNow(Date.now()), 2000);
-    return () => { window.removeEventListener("td:data", onData); clearInterval(id); };
-  }, []);
-  const s = Math.max(0, Math.floor((now - stamp) / 1000));
-  if (s < 30) return { label: s < 3 ? "STABLE" : `${s}s`, stale: false };
-  const m = Math.floor(s / 60);
-  return { label: m < 1 ? "STALE" : `STALE ${m}m`, stale: true };
-};
-
 // Cockpit HUD overlay — decorative chrome wired to real dashboard metrics.
 export const CockpitHud = () => {
   const link = useFreshness();
@@ -87,7 +71,7 @@ export const CockpitHud = () => {
       <div>SPEND <span className="val">{fmtCost(t.today || 0)}</span></div>
       <div>PAYLOAD <span className="val">{fmtTokens(t.todayTokens || 0)}</span></div>
       <div className="a-hud-tape">
-        <span className="blip" /> LINK <b className={link.stale ? "amb" : undefined}>{link.label}</b>
+        <span className="blip" /> LINK <b className={link.stale ? "amb" : undefined}>{link.label.toUpperCase()}</b>
       </div>
     </div>
   );

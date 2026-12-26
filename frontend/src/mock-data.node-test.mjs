@@ -411,6 +411,14 @@ test("a failed refresh of the same range keeps the figures", async () => {
   assert.match(data().loadError, /daily/);
 });
 
+test("an idle scan reports a sign of life and loads nothing", async () => {
+  const { sources, calls, events } = await boot();
+  calls.length = events.length = 0;
+  sources[0].emit("scan_idle");
+  await settle();
+  assert.deepEqual([calls, events], [[], ["td:alive"]]);
+});
+
 test("a synced prompt says where its text is", async () => {
   const { data } = await boot({ "/api/prompts": [{ user_uuid: "u", prompt_text: "", prompt_chars: 9 }] });
   assert.equal(data().prompts[0].preview, "(text on the other machine)");

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { D } from "../data-store.js";
 import { DateInput } from "./date-input.jsx";
 import { getThemedCopy } from "../themed-copy.js";
+import { useFreshness } from "../freshness.js";
 import { getTauriWindow } from "../tauri-window.js";
 
 const RANGES = ["1d", "7d", "30d", "90d", "all", "custom"];
@@ -17,43 +18,6 @@ const dateToIso = (yyyymmdd, endOfDay) => {
   if (!yyyymmdd) return null;
   const d = new Date(yyyymmdd + (endOfDay ? "T23:59:59" : "T00:00:00"));
   return isNaN(d) ? null : d.toISOString();
-};
-
-// The backend scans every 10s and the SSE polling fallback runs at 15s, so a
-// healthy dashboard sees `td:data` at least every ~15s. Anything older than
-// STALE_AFTER_MS means the refresh pipeline is broken (SSE wedged, backend
-// dead, OS sleep). Treat that as a liveness warning, not a fine-grained clock.
-const STALE_AFTER_MS = 30_000;
-
-const fmtFreshness = (ms) => {
-  if (ms == null) return { label: "—", stale: false };
-  const s = Math.max(0, Math.floor(ms / 1000));
-  if (s < STALE_AFTER_MS / 1000) {
-    return { label: s < 5 ? "just now" : `${s}s ago`, stale: false };
-  }
-  const m = Math.floor(s / 60);
-  if (m < 1) return { label: "stale", stale: true };
-  if (m < 60) return { label: `stale ${m}m`, stale: true };
-  return { label: "stale 1h+", stale: true };
-};
-
-const useLastRefresh = () => {
-  const [stamp, setStamp] = useState(() => Date.now());
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const onData = () => {
-      const t = Date.now();
-      setStamp(t);
-      setNow(t);
-    };
-    window.addEventListener("td:data", onData);
-    const id = setInterval(() => setNow(Date.now()), 5000);
-    return () => {
-      window.removeEventListener("td:data", onData);
-      clearInterval(id);
-    };
-  }, []);
-  return fmtFreshness(now - stamp);
 };
 
 const useVersion = () => {
@@ -102,7 +66,7 @@ const WindowControls = () => {
 
 export const Topbar = ({ range, setRange, provider = "all", setProvider, themeId }) => {
   const version = useVersion();
-  const lastRefresh = useLastRefresh();
+  const lastRefresh = useFreshness();
   const tc = getThemedCopy(themeId);
   const [customSince, setCustomSince] = useState("");
   const [customUntil, setCustomUntil] = useState("");

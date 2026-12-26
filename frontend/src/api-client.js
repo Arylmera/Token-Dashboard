@@ -350,6 +350,10 @@ function _onPayload(payload) {
       // hourlyRaw set, which would otherwise never refresh after init.
       loadDelta(payload).catch((e) => console.warn("loadDelta scan", e));
       break;
+    case "scan_idle":
+      // Nothing new: the figures on the page are current.
+      try { window.dispatchEvent(new CustomEvent("td:alive")); } catch (_) {}
+      break;
     case "remote_sync_complete":
       // Rows from another machine can be of any date, and the event lists
       // none: read everything again. A pull that only failed stored nothing.

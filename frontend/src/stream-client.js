@@ -79,6 +79,7 @@ export function createStream({ onHello, onEvent, reload }) {
     // field, so we listen to specific names.
     [
       "scan_complete",
+      "scan_idle",
       "remote_sync_complete",
       "scan_error",
       "budget_alert",

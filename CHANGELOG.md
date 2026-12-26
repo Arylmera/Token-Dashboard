@@ -83,6 +83,8 @@ human-curated highlights.
 - Notes in Live > Explorer show without active content: scripts, event
   attributes and addresses that run code are left out. Other raw HTML in a
   note shows as text.
+- The freshness badge says stale after five minutes without a scan, not after
+  30 seconds without new usage. The cockpit theme uses the same rule.
 
 ## [5.1.14] - 2026-12-25
 

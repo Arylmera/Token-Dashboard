@@ -105,13 +105,10 @@ pub(crate) async fn run_scan_and_broadcast(
         .and_then(|r| r.map_err(|e| format!("scan: {e}")))
     };
     let stats = publish_scan_health(&s, outcome).await?;
-    // Only announce when the scan actually ingested rows. The background
-    // loop ticks every 10s; emitting unconditionally made every connected
-    // frontend refetch its entire endpoint registry every tick even when the
-    // user generated no new transcripts. SSE liveness is held up by the
-    // server's 15s keep-alive ping (see sse.rs), not this event, and when
-    // idle neither usage nor limits change (countdowns tick client-side), so
-    // skipping the refetch is safe. Best-effort: failure means no listeners.
+    // `scan_complete` makes every open page refetch its reports, so it goes out
+    // only when the scan stored rows. An idle scan sends `scan_idle`: nothing to
+    // fetch, but the page knows that its figures are still current (the 15s
+    // keep-alive of sse.rs is invisible to it). Failure means no listeners.
     if stats.messages > 0 || stats.tools > 0 {
         let _ = s.events.send(serde_json::json!({
             "type": "scan_complete",
@@ -123,6 +120,8 @@ pub(crate) async fn run_scan_and_broadcast(
             "days": stats.days,
             "models": stats.models,
         }));
+    } else {
+        let _ = s.events.send(serde_json::json!({"type": "scan_idle"}));
     }
     // A task of its own: `/api/scan` drops this future when its client leaves,
     // and a threshold stored as fired without its event would never alert.
@@ -265,6 +264,16 @@ mod tests {
 
         let _ = publish_scan_health(&s, Ok(ScanStats::default())).await;
         assert!(rx.try_recv().is_err(), "healthy scans stay quiet");
+    }
+
+    #[tokio::test]
+    async fn an_idle_scan_says_that_it_ran() {
+        let s = state();
+        std::fs::create_dir_all(s.db_path.parent().unwrap()).unwrap();
+        token_dashboard_core::init_db(s.db_path.as_ref()).unwrap();
+        let mut rx = s.events.subscribe();
+        run_scan_and_broadcast(s, None).await.unwrap();
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_idle");
     }
 
     /// `/api/scan` drops the scan future when its client leaves. The check

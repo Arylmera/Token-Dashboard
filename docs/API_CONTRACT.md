@@ -26,6 +26,7 @@ use `addEventListener("<name>", …)`; `onmessage` receives nothing.
 | --- | --- |
 | `hello` | on connect; carries the current `scan_error`, or `null` |
 | `scan_complete` | a scan stored new rows (lists the sessions, projects, days and models it touched), or a database was imported (no lists) |
+| `scan_idle` | a scan found nothing new |
 | `scan_error` | scans start to fail, or work again (`message: null`) |
 | `limits_refreshed` | new rate-limit values are stored |
 | `preferences` | a preference changed, except the two limit reset times |
@@ -35,5 +36,6 @@ use `addEventListener("<name>", …)`; `onmessage` receives nothing.
 | `remote_sync_complete` | a scheduled pull from another machine stored rows or failed; a pull started by request answers in its response only |
 | `lagged` | this client fell behind and missed events: read everything again |
 
-A comment line every 15 s keeps an idle connection open. An idle scan sends no
-event, so silence is not an error.
+A comment line every 15 s keeps an idle connection open. A scan runs at least
+every 120 s, and each scan that works sends `scan_complete` or `scan_idle`. The
+page calls its figures stale after 5 minutes without either.
