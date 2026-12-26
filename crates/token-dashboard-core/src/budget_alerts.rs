@@ -172,9 +172,8 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
         cfg.state.month = month.clone();
 
         // Evaluate against the same 5h/weekly utilization the dashboard
-        // displays. `compute_limits` dispatches on `limits_source`:
-        // the OAuth snapshot when synced, the local JSONL estimate
-        // otherwise. An absent `anchor` means the window has no data
+        // displays: the OAuth snapshot while live limits are on, the
+        // local JSONL estimate otherwise. An absent `anchor` means the window has no data
         // (idle / never synced) — skip it, matching the prior
         // "no server snapshot → don't fire" behavior.
         let limits = crate::limits::compute_limits(db, &pricing)?;
@@ -188,7 +187,7 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
                     key: &mut cfg.state.weekly_window,
                     fired: &mut cfg.state.weekly_fired,
                 },
-                weekly_resets_at.as_deref().unwrap_or(""),
+                window_key(&limits.weekly),
                 pct,
                 &cfg.thresholds,
                 &cfg.muted,
@@ -206,7 +205,7 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
                     key: &mut cfg.state.five_hour_window,
                     fired: &mut cfg.state.five_hour_fired,
                 },
-                five_hour_resets_at.as_deref().unwrap_or(""),
+                window_key(&limits.five_hour),
                 pct,
                 &cfg.thresholds,
                 &cfg.muted,
@@ -291,6 +290,11 @@ fn evaluate_window(
         state.fired.clear();
         *dirty = true;
     }
+    if current_key == ROLLING {
+        let before = state.fired.len();
+        state.fired.retain(|t| percent >= *t as f64 * REARM_BELOW);
+        *dirty |= state.fired.len() != before;
+    }
     for t in thresholds.iter().copied() {
         if muted.contains(&t) {
             continue;
@@ -300,6 +304,23 @@ fn evaluate_window(
             state.fired.push(t);
             *dirty = true;
         }
+    }
+}
+
+/// Window key of the local estimates. Their windows slide with the messages:
+/// the 5h reset moves whenever the oldest one leaves, the weekly one may not
+/// exist. A threshold is therefore re-armed by usage, not by a new window.
+const ROLLING: &str = "rolling";
+
+/// Usage must fall to this share of a threshold before it can fire again, so
+/// a value that wavers around the threshold does not repeat the alert.
+const REARM_BELOW: f64 = 0.9;
+
+fn window_key(win: &crate::limits::LimitWindow) -> &str {
+    if win.source == "server" {
+        win.resets_at.as_deref().unwrap_or("")
+    } else {
+        ROLLING
     }
 }
 
@@ -489,6 +510,7 @@ mod tests {
         let conn = Connection::open(f.path()).unwrap();
         set_plan(&conn, "max");
         crate::preferences::set_limits_source(f.path(), "oauth").unwrap();
+        crate::preferences::set_limits_enabled(f.path(), true).unwrap();
         set_server_util(&conn, "limits_weekly_pct_server", 0.85);
         set_server_util(&conn, "limits_5h_pct_server", 0.55);
         conn.execute(
@@ -516,6 +538,50 @@ mod tests {
         assert!(r2.newly_crossed_5h.is_empty());
     }
 
+    /// Local estimates: `output` tokens sent `minutes` ago, caps of 1000.
+    fn local_usage(conn: &Connection, uuid: &str, minutes: i64, output: i64) {
+        conn.execute(
+            "INSERT INTO messages \
+             (uuid, session_id, project_slug, type, timestamp, model, \
+              input_tokens, output_tokens, cache_read_tokens, \
+              cache_create_5m_tokens, cache_create_1h_tokens) \
+             VALUES (?1, 's', 'p', 'assistant', \
+              strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-' || ?2 || ' minutes'), \
+              'claude-sonnet-4-6', 0, ?3, 0, 0, 0)",
+            params![uuid, minutes, output],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn local_windows_alert_once_until_usage_falls_back() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        set_plan(&conn, "max");
+        for k in crate::preferences::LIMIT_CAP_KEYS {
+            crate::preferences::set_limit_cap_override(f.path(), k, Some(1000)).unwrap();
+        }
+        local_usage(&conn, "a", 280, 10);
+        local_usage(&conn, "b", 100, 850);
+        let r = check(f.path()).unwrap();
+        assert_eq!(r.newly_crossed_5h, vec![50, 80]);
+        assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
+        // The oldest message leaves the window: its reset moves, nothing else.
+        conn.execute("DELETE FROM messages WHERE uuid = 'a'", [])
+            .unwrap();
+        let r = check(f.path()).unwrap();
+        assert!(r.newly_crossed_5h.is_empty(), "{:?}", r.newly_crossed_5h);
+        // Usage falls, then climbs again: that is worth a new alert.
+        conn.execute("UPDATE messages SET output_tokens = 60", [])
+            .unwrap();
+        assert!(check(f.path()).unwrap().newly_crossed_weekly.is_empty());
+        conn.execute("UPDATE messages SET output_tokens = 900", [])
+            .unwrap();
+        let r = check(f.path()).unwrap();
+        assert_eq!(r.newly_crossed_5h, vec![50, 80]);
+        assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
+    }
+
     #[test]
     fn subscription_falls_back_to_jsonl_when_no_server_snapshot() {
         // No OAuth sync has happened, so the server snapshot is empty.
@@ -531,7 +597,7 @@ mod tests {
              (uuid, session_id, project_slug, type, timestamp, model, \
               input_tokens, output_tokens, cache_read_tokens, \
               cache_create_5m_tokens, cache_create_1h_tokens) \
-             VALUES ('u1', 's', 'p', 'assistant', datetime('now'), \
+             VALUES ('u1', 's', 'p', 'assistant', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), \
               'claude-sonnet-4-6', 0, 600, 0, 0, 0)",
             [],
         )
@@ -554,6 +620,7 @@ mod tests {
         let conn = Connection::open(f.path()).unwrap();
         set_plan(&conn, "max");
         crate::preferences::set_limits_source(f.path(), "oauth").unwrap();
+        crate::preferences::set_limits_enabled(f.path(), true).unwrap();
         set_server_util(&conn, "limits_weekly_pct_server", 0.85);
         conn.execute(
             "INSERT OR REPLACE INTO plan (k, v) VALUES ('limits_weekly_reset_at', '2099-01-01T00:00:00Z')",

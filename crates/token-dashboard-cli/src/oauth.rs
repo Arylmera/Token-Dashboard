@@ -179,7 +179,7 @@ pub(crate) const STARTUP_SYNC_STALE_SECONDS: i64 = 300;
 /// timestamp (not `last_sync_at`) so failed attempts don't suppress the
 /// next retry.
 pub(crate) fn oauth_sync_due(db: &std::path::Path, threshold_secs: i64) -> rusqlite::Result<bool> {
-    if !preferences::get_limits_enabled(db)? || preferences::get_limits_source(db)? != "oauth" {
+    if !preferences::live_limits_on(db)? {
         return Ok(false);
     }
     let snap = preferences::get_limits_server_snapshot(db)?;

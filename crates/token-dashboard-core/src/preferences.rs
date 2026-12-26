@@ -510,6 +510,13 @@ pub fn get_limits_source<P: AsRef<Path>>(db: P) -> rusqlite::Result<String> {
         .unwrap_or_else(|| DEFAULT_LIMITS_SOURCE.into()))
 }
 
+/// True once the user turned live limits on. The switch in Settings stores
+/// both keys; neither default says yes. Gates the automatic call to
+/// Anthropic and the use of its last answer.
+pub fn live_limits_on<P: AsRef<Path>>(db: P) -> rusqlite::Result<bool> {
+    Ok(get_limits_enabled(db.as_ref())? && get_limits_source(db)? == "oauth")
+}
+
 pub fn set_limits_source<P: AsRef<Path>>(db: P, raw: &str) -> rusqlite::Result<String> {
     let v = if LIMITS_SOURCES.contains(&raw) {
         raw.to_string()

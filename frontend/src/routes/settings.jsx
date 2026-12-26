@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { D } from "../data-store.js";
+import { D, liveLimitsOn } from "../data-store.js";
 import { SettingsGroup } from "./settings/atoms.jsx";
 import { ThemeCard } from "./settings/theme-card.jsx";
 import { PlanCard, PricingTable } from "./settings/plan-card.jsx";
@@ -22,7 +22,6 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
   const [plan, setPlan] = useState((D.plan && D.plan.plan) || "api");
   const [saving, setSaving] = useState(false);
   const [limitsEnabled, setLimitsEnabled] = useState(false);
-  const [limitsSource, setLimitsSource] = useState("jsonl");
   const [limitsSaving, setLimitsSaving] = useState(false);
   const [limitsLoaded, setLimitsLoaded] = useState(false);
   const [level, setLevel] = useState(1);
@@ -37,8 +36,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
       .then((r) => r.json())
       .then((d) => {
         if (cancelled || !d) return;
-        if (typeof d.limits_enabled === "boolean") setLimitsEnabled(d.limits_enabled);
-        if (d.limits_source) setLimitsSource(d.limits_source);
+        setLimitsEnabled(liveLimitsOn(d));
         if (d.power_level != null) setLevel(clampLevel(d.power_level));
         if (typeof d.multi_provider_enabled === "boolean") setMultiProviderEnabled(d.multi_provider_enabled);
       })
@@ -79,9 +77,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
     setMultiProviderSaving(false);
   };
   const onToggleLimits = async (next) => {
-    const source = next ? "oauth" : "jsonl";
     setLimitsEnabled(next);
-    setLimitsSource(source);
     setLimitsSaving(true);
     try {
       // The switch is the user's consent to call Anthropic, so it always
@@ -92,7 +88,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           limits_enabled: next,
-          limits_source: source,
+          limits_source: next ? "oauth" : "jsonl",
         }),
       });
       if (window.RELOAD_STATIC) window.RELOAD_STATIC();
@@ -134,7 +130,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
         <PlanCard plan={plan} saving={saving} onPick={onPick} />
         {plan === "api" && <BudgetCard />}
         <LimitsCard
-          enabled={limitsEnabled && limitsSource === "oauth"}
+          enabled={limitsEnabled}
           onChange={onToggleLimits}
           loaded={limitsLoaded}
           saving={limitsSaving}
