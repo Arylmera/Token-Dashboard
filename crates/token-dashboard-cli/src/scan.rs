@@ -314,10 +314,22 @@ mod tests {
         open.read(true).share_mode(0).open(path).unwrap()
     }
 
+    #[cfg(unix)]
+    fn block(path: &std::path::Path) -> impl Sized {
+        use std::os::unix::fs::PermissionsExt;
+        struct Closed(PathBuf);
+        impl Drop for Closed {
+            fn drop(&mut self) {
+                std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Closed(path.to_path_buf())
+    }
+
     /// The page hears of a transcript that cannot be read, with its name, and
     /// gets the figures of the others. The watcher's scan of another file does
     /// not take the message back: it tries the skipped file again first.
-    #[cfg(windows)]
     #[tokio::test]
     async fn a_skipped_transcript_is_reported_until_it_is_read() {
         let s = state();
@@ -338,6 +350,9 @@ mod tests {
             std::fs::write(file(name), format!("{line}\n")).unwrap();
         }
         let guard = block(&file("a"));
+        if std::fs::File::open(file("a")).is_ok() {
+            return; // root can read every file
+        }
         let mut rx = s.events.subscribe();
         let watcher = |name: &str| run_scan_and_broadcast(s.clone(), Some(vec![file(name)]));
 

@@ -149,6 +149,11 @@ fn the_scan_of_given_paths_skips_and_reports_too() {
     assert_eq!(stats.unread.len(), 1, "a missing file is not an error");
     assert_eq!(stats.unread[0].path, fx.path("a"));
 
+    // The watcher can give the resolved form of a path that is retried.
+    let resolved = fx.root.canonicalize().unwrap().join("p").join("a.jsonl");
+    let stats = scan_paths(&fx.root, &fx.db, &[resolved, fx.path("a")]).unwrap();
+    assert_eq!(stats.unread.len(), 1, "one file, reported once");
+
     drop(guard);
     let stats = scan_paths(&fx.root, &fx.db, &[fx.root.join("p")]).unwrap();
     assert_eq!((stats.messages, stats.unread.len()), (2, 0));
@@ -169,6 +174,31 @@ fn a_folder_that_cannot_be_listed_is_reported() {
     assert_eq!(stats.messages, 3);
     if !is_root {
         assert_eq!(stats.unread[0].path, closed);
+    }
+}
+
+/// Its parent can be listed and not entered: both scans must say the same, or
+/// the message comes and goes.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_entered_stays_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new(1);
+    let parent = fx.root.join("p");
+    fs::create_dir(parent.join("sub")).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o600)).unwrap();
+    let is_root = fs::metadata(parent.join("sub")).is_ok();
+    let walked = scan_dir(&fx.root, &fx.db);
+    let paths: Vec<PathBuf> = walked
+        .iter()
+        .flat_map(|s| &s.unread)
+        .map(|u| u.path.clone())
+        .collect();
+    let given = scan_paths(&fx.root, &fx.db, &paths);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    if !is_root {
+        assert!(!paths.is_empty());
+        assert_eq!(given.unwrap().unread.len(), paths.len());
     }
 }
 

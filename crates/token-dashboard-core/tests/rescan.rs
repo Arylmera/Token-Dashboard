@@ -271,7 +271,8 @@ fn a_partial_copy_does_not_replace_the_last_line() {
             .query_row(
                 "SELECT COUNT(*), uuid, output_tokens, project_slug, \
                         json_array_length(tool_calls_json), \
-                        (SELECT COUNT(*) FROM tool_calls WHERE message_uuid = 'a2') FROM messages",
+                        (SELECT COUNT(*) FROM tool_calls WHERE message_uuid = 'a2' \
+                           AND project_slug = messages.project_slug) FROM messages",
                 [],
                 |r| {
                     Ok((

@@ -14,7 +14,7 @@
 //! - A file that cannot be read is skipped and reported in
 //!   [`ScanStats::unread`]; its mark stays. A database error stops the scan.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -615,6 +615,8 @@ pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
     let canon_root = root.canonicalize().ok();
     let conn = open_writer(db_path.as_ref())?;
     let mut totals = TotalsAcc::default();
+    // Two spellings of one path are the same file after the mapping.
+    let mut seen = HashSet::new();
     for path in paths {
         let path = if path.starts_with(root) {
             path.clone()
@@ -623,10 +625,16 @@ pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
         } else {
             continue;
         };
-        if path.is_dir() {
-            scan_tree(&conn, root, &path, &mut totals)?;
-        } else if path.extension().is_some_and(|x| x == "jsonl") {
-            scan_or_skip(&conn, root, &path, &mut totals)?;
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => scan_tree(&conn, root, &path, &mut totals)?,
+            Ok(m) if m.is_file() && path.extension().is_some_and(|x| x == "jsonl") => {
+                scan_or_skip(&conn, root, &path, &mut totals)?;
+            }
+            Ok(_) => {}
+            Err(e) => totals.skip(path, e),
         }
     }
     finish(&conn, totals)
