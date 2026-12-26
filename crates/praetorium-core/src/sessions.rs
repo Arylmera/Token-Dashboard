@@ -1,5 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize)]
@@ -101,16 +102,36 @@ pub fn read_session_sync(path: &Path) -> Result<Vec<Turn>, String> {
     Ok(raw.lines().filter_map(line_to_turn).collect())
 }
 
+fn line_cwd(line: &str) -> Option<String> {
+    let v = serde_json::from_str::<Value>(line.trim()).ok()?;
+    Some(v.get("cwd")?.as_str()?.to_string())
+}
+
 /// First `"cwd"` string field found scanning transcript lines.
 pub fn first_cwd(raw: &str) -> Option<String> {
-    for line in raw.lines() {
-        if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
-            if let Some(c) = v.get("cwd").and_then(|c| c.as_str()) {
-                return Some(c.to_string());
-            }
+    raw.lines().find_map(line_cwd)
+}
+
+/// Title (start of the first turn) and `cwd` of a transcript. Reads only until
+/// both are known: the listing covers every session ever recorded, which is
+/// gigabytes on a long history, and both sit in the first lines.
+fn title_and_cwd(path: &Path) -> (Option<String>, Option<String>) {
+    let (mut title, mut cwd) = (None, None);
+    let Ok(file) = std::fs::File::open(path) else {
+        return (title, cwd);
+    };
+    for line in BufReader::new(file).lines().map_while(Result::ok) {
+        if title.is_none() {
+            title = line_to_turn(&line).map(|t| t.text.chars().take(80).collect());
+        }
+        if cwd.is_none() {
+            cwd = line_cwd(&line);
+        }
+        if title.is_some() && cwd.is_some() {
+            break;
         }
     }
-    None
+    (title, cwd)
 }
 
 /// Best-effort reverse of Claude Code's project-dir encoding. The encoding is
@@ -138,24 +159,19 @@ pub fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// List top-level session logs (ignores the subagents/ subdir).
-pub fn list_sessions(project_dir: &Path) -> Result<Vec<SessionMeta>, String> {
-    let rd = std::fs::read_dir(project_dir).map_err(|e| format!("read dir failed: {e}"))?;
+/// Top-level session logs of one project folder (ignores the subagents/
+/// subdir). `fallback` is the location of a session that records no `cwd`.
+fn sessions_in(project_dir: &Path, fallback: &str) -> std::io::Result<Vec<SessionMeta>> {
     let project_dir_str = project_dir.to_string_lossy().to_string();
     let mut out = vec![];
-    for entry in rd.flatten() {
+    for entry in std::fs::read_dir(project_dir)?.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
         }
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        let Ok(meta) = entry.metadata() else {
             continue;
-        }
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
         };
-        let size_bytes = meta.len();
         let mtime_ms = meta
             .modified()
             .ok()
@@ -167,24 +183,29 @@ pub fn list_sessions(project_dir: &Path) -> Result<Vec<SessionMeta>, String> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-        let raw = std::fs::read_to_string(&path).unwrap_or_default();
-        let title = raw
-            .lines()
-            .find_map(line_to_turn)
-            .map(|t| t.text.chars().take(80).collect::<String>())
-            .unwrap_or_else(|| id.clone());
-        let location = first_cwd(&raw).unwrap_or_else(|| project_dir_str.clone());
+        let (title, cwd) = title_and_cwd(&path);
         out.push(SessionMeta {
+            title: title.unwrap_or_else(|| id.clone()),
             id,
             mtime_ms,
-            title,
-            size_bytes,
-            location,
+            size_bytes: meta.len(),
+            location: cwd.unwrap_or_else(|| fallback.to_string()),
             project_dir: project_dir_str.clone(),
         });
     }
-    out.sort_by_key(|b| std::cmp::Reverse(b.mtime_ms));
     Ok(out)
+}
+
+fn newest_first(mut sessions: Vec<SessionMeta>) -> Vec<SessionMeta> {
+    sessions.sort_by_key(|s| std::cmp::Reverse(s.mtime_ms));
+    sessions
+}
+
+/// List the session logs of one project folder, newest first.
+pub fn list_sessions(project_dir: &Path) -> Result<Vec<SessionMeta>, String> {
+    sessions_in(project_dir, &project_dir.to_string_lossy())
+        .map(newest_first)
+        .map_err(|e| format!("read dir failed: {e}"))
 }
 
 /// Scan ~/.claude/projects/*/ and return every top-level session.
@@ -195,63 +216,14 @@ pub fn list_all_sessions() -> Result<Vec<SessionMeta>, String> {
     let projects = std::fs::read_dir(&root).map_err(|e| format!("read projects failed: {e}"))?;
     let mut out = vec![];
     for proj in projects.flatten() {
-        let proj_path = proj.path();
-        if !proj_path.is_dir() {
+        let path = proj.path();
+        if !path.is_dir() {
             continue;
         }
-        let dir_name = proj_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        let project_dir_str = proj_path.to_string_lossy().to_string();
-        let rd = match std::fs::read_dir(&proj_path) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
-            }
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let meta = match entry.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let size_bytes = meta.len();
-            let mtime_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0);
-            let id = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_string();
-            let raw = std::fs::read_to_string(&path).unwrap_or_default();
-            let title = raw
-                .lines()
-                .find_map(line_to_turn)
-                .map(|t| t.text.chars().take(80).collect::<String>())
-                .unwrap_or_else(|| id.clone());
-            let location = first_cwd(&raw).unwrap_or_else(|| decode_project_name(&dir_name));
-            out.push(SessionMeta {
-                id,
-                mtime_ms,
-                title,
-                size_bytes,
-                location,
-                project_dir: project_dir_str.clone(),
-            });
-        }
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        out.extend(sessions_in(&path, &decode_project_name(name)).unwrap_or_default());
     }
-    out.sort_by_key(|b| std::cmp::Reverse(b.mtime_ms));
-    Ok(out)
+    Ok(newest_first(out))
 }
 
 #[cfg(test)]
