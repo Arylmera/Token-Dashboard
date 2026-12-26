@@ -22,6 +22,10 @@ const safeUrl = (url) => /^(?:https?:|mailto:)/i.test(url) || !/[:&]/.test(url.s
 const marked = new Marked({
   renderer: {
     html: ({ text }) => rawHtml(text),
+    // Text that marked marks as escaped is raw: it follows a <kbd> or a <pre>.
+    text(token) {
+      return token.escaped && !token.tokens ? rawHtml(token.text) : false;
+    },
     link(token) {
       return safeUrl(token.href) ? false : this.parser.parseInline(token.tokens);
     },
