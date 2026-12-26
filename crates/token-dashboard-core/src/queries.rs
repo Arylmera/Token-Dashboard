@@ -203,13 +203,14 @@ impl Drop for PooledConn {
     }
 }
 
-/// Calls whose result row reports an error, since `?1`: a subquery for
-/// `(session_id, use_id) IN`. The scanner writes the error on that row only.
-/// A call without a use id gives NULL, so wrap the test in COALESCE.
-pub(crate) const FAILED_RESULTS: &str = "(SELECT session_id, use_id \
+/// `WITH` prefix naming the calls whose result row reports an error since
+/// `?1`: join `failed` on `(session_id, use_id)`. The scanner writes the error
+/// on that row only. A join, because `(a, b) IN (subquery)` is ten times slower.
+pub(crate) const WITH_FAILED: &str = "WITH failed AS MATERIALIZED ( \
+     SELECT DISTINCT session_id, use_id \
      FROM tool_calls INDEXED BY idx_tools_usage \
      WHERE timestamp >= ?1 AND tool_name = '_tool_result' \
-       AND is_error = 1 AND use_id IS NOT NULL)";
+       AND is_error = 1 AND use_id IS NOT NULL) ";
 
 pub(crate) fn open_ro<P: AsRef<Path>>(db: P) -> rusqlite::Result<PooledConn> {
     let key = db.as_ref().to_string_lossy().into_owned();

@@ -17,7 +17,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::Connection;
 use serde::Serialize;
 
-use crate::queries::FAILED_RESULTS;
+use crate::queries::WITH_FAILED;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct StuckRun {
@@ -74,11 +74,13 @@ fn target_is_partial(tool: &str) -> bool {
 pub fn detect(conn: &Connection, min_run: u32, days: u32) -> rusqlite::Result<Vec<StuckRun>> {
     let cutoff = cutoff_iso(days);
     let mut stmt = conn.prepare(&format!(
-        "SELECT session_id, tool_name, COALESCE(target, ''), \
-                MAX(is_error, COALESCE((session_id, use_id) IN {FAILED_RESULTS}, 0)), timestamp \
-         FROM tool_calls INDEXED BY idx_tools_usage \
-         WHERE timestamp >= ?1 AND tool_name != '_tool_result' \
-         ORDER BY session_id, timestamp, id",
+        "{WITH_FAILED} \
+         SELECT tc.session_id, tc.tool_name, COALESCE(tc.target, ''), \
+                MAX(tc.is_error, failed.use_id IS NOT NULL), tc.timestamp \
+         FROM tool_calls tc INDEXED BY idx_tools_usage \
+         LEFT JOIN failed ON failed.session_id = tc.session_id AND failed.use_id = tc.use_id \
+         WHERE tc.timestamp >= ?1 AND tc.tool_name != '_tool_result' \
+         ORDER BY tc.session_id, tc.timestamp, tc.id",
     ))?;
     let rows: Vec<(String, String, String, u32, String)> = stmt
         .query_map(rusqlite::params![cutoff], |r| {

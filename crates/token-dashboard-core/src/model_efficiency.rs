@@ -16,7 +16,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 
 use crate::pricing::{cost_for, Pricing, Usage};
-use crate::queries::FAILED_RESULTS;
+use crate::queries::WITH_FAILED;
 
 /// One leaderboard row per model. `cost_per_edit_usd` is `None` when
 /// the model produced zero accepted edits in the window.
@@ -68,12 +68,13 @@ pub fn leaderboard_with_pricing(
     // assistant message's model, so we join back through `messages`. A tool
     // call is never older than its message, so the window bounds both sides.
     let mut stmt = conn.prepare(&format!(
-        "SELECT m.model, COUNT(*) AS edits \
+        "{WITH_FAILED} SELECT m.model, COUNT(*) AS edits \
          FROM tool_calls tc INDEXED BY idx_tools_usage \
          CROSS JOIN messages m INDEXED BY idx_messages_parent ON m.uuid = tc.message_uuid \
+         LEFT JOIN failed ON failed.session_id = tc.session_id AND failed.use_id = tc.use_id \
          WHERE m.type = 'assistant' AND m.timestamp >= ?1 AND tc.timestamp >= ?1 \
            AND tc.is_error = 0 \
-           AND NOT COALESCE((tc.session_id, tc.use_id) IN {FAILED_RESULTS}, 0) \
+           AND failed.use_id IS NULL \
            AND tc.tool_name IN ('Edit','Write','NotebookEdit') \
          GROUP BY m.model",
     ))?;
