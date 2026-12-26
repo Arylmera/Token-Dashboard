@@ -305,6 +305,41 @@ test("an answer asked before an edit never replaces the one asked after it", asy
   assert.equal(data().totals.rangeKey, "7d");
 });
 
+test("an answer counts while the later request for the same data is pending", async () => {
+  const { api, data, sources } = await boot();
+  const real = globalThis.fetch;
+  const scan = { messages: 1, days: ["2026-04-15"], sessions: ["zz"], projects: ["a"], models: ["m"] };
+  let late = false; // requests from here on never answer
+  const held = [];
+  globalThis.fetch = (url) => (late ? new Promise(() => {}) : new Promise((resolve) => { held.push(() => resolve(real(url))); }));
+  api["/api/tools"] = [{ tool_name: "Grep", calls: 8 }];
+  const range = window.RELOAD_DATA("7d");
+  await settle();
+  late = true;
+  sources[0].emit("scan_complete", scan);
+  await settle();
+  held.forEach((answer) => answer());
+  await range;
+  assert.equal(data().totals.rangeKey, "7d");
+  assert.deepEqual(data().tools.map((t) => t.name), ["Grep"]);
+});
+
+test("a failed refetch keeps the older answer that lands after it", async () => {
+  const { api, data } = await boot();
+  const real = globalThis.fetch;
+  const held = [];
+  globalThis.fetch = (url) => (url === "/api/tips" ? new Promise((resolve) => { held.push(resolve); }) : real(url));
+  const range = window.RELOAD_DATA("7d");
+  await settle();
+  const edit = window.RELOAD_KEYS(["tips"]);
+  await settle();
+  held[1]({ ok: false, status: 500 });
+  await edit;
+  held[0]({ ok: true, json: async () => api["/api/tips"] });
+  await range;
+  assert.equal(data().tips.length, 2);
+});
+
 test("RELOAD_KEYS refetches only the entries it names", async () => {
   const { api, calls, data } = await boot();
   api["/api/tips"] = [];

@@ -121,9 +121,10 @@ const _fetchedAt = {};   // epoch ms of each key's last successful fetch
 // Bumped by every loadAll. Responses belonging to an older load are dropped,
 // so a slow answer for the previous range can't overwrite the current one.
 let _generation = 0;
-// Requests started per key. Of two in flight for one key, only the later one
-// counts: the earlier may have been answered before the edit it follows.
+// Per key: requests started, and the newest one whose answer is stored. An
+// answer older than the stored one is dropped: it may predate an edit.
 const _asked = {};
+const _landed = {};
 let _loading = false;      // bootstrap still fetching the slower reports
 let _bootstrap = null;     // its promise while in flight
 
@@ -139,10 +140,11 @@ async function _fetchKeys(keys, ctx) {
   const tasks = keys.map(async (k) => {
     const entry = REG.find((e) => e.key === k);
     const turn = _asked[k] = (_asked[k] || 0) + 1;
-    const stale = () => generation !== _generation || turn !== _asked[k];
+    const stale = () => generation !== _generation || turn < (_landed[k] || 0);
     try {
       const v = await get(entry.url(ctx));
       if (stale()) return;
+      _landed[k] = turn;
       _cache[k] = v;
       _fetchedAt[k] = Date.now();
     } catch (err) {
