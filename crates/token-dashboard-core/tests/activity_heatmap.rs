@@ -9,7 +9,7 @@
 use rusqlite::Connection;
 use tempfile::TempDir;
 use token_dashboard_core::init_db;
-use token_dashboard_core::queries::activity_heatmap;
+use token_dashboard_core::queries::{activity_heatmap, hourly_breakdown};
 
 fn seed(c: &Connection, uuid: &str, mtype: &str, ts_expr: &str) {
     // ts_expr is a SQL datetime() expression so timestamps stay relative to
@@ -58,6 +58,27 @@ fn counts_only_recent_user_turns() {
         );
         assert!(cell.turns > 0, "no zero-count rows emitted");
     }
+}
+
+/// Stored stamps have a `T` where SQLite's datetime() has a space: compared
+/// as text, the whole first day used to pass.
+#[test]
+fn the_window_starts_at_its_time_not_at_midnight() {
+    let tmp = TempDir::new().unwrap();
+    let db = tmp.path().join("td.db");
+    init_db(&db).unwrap();
+    let c = Connection::open(&db).unwrap();
+    let at = |shift: &str| format!("strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 days','{shift}')");
+    // In the last minute of a UTC day both are on the same date.
+    for (uuid, shift) in [("out", "-30 seconds"), ("in", "+30 seconds")] {
+        for (t, role) in [("u", "user"), ("a", "assistant")] {
+            seed(&c, &format!("{uuid}-{t}"), role, &at(shift));
+        }
+    }
+    let cells = activity_heatmap(&db, 1, None).unwrap();
+    assert_eq!(cells.iter().map(|c| c.turns).sum::<i64>(), 1);
+    let old = hourly_breakdown(&db, 24, None).unwrap();
+    assert!(old.iter().all(|h| h.hour_ago < 24), "{old:?}");
 }
 
 #[test]

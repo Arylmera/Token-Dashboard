@@ -548,7 +548,7 @@ pub fn hourly_breakdown<P: AsRef<Path>>(
                 COALESCE(SUM(cache_create_1h_tokens),0)  AS cache_create_1h_tokens \
          FROM messages INDEXED BY idx_messages_usage \
          WHERE type='assistant' AND timestamp IS NOT NULL \
-           AND timestamp >= datetime('now', ?){prov} \
+           AND timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?){prov} \
          GROUP BY hour_ago, model"
     );
     let mut stmt = c.prepare(&sql)?;
@@ -597,7 +597,7 @@ pub fn activity_heatmap<P: AsRef<Path>>(
                 COUNT(*) AS turns \
          FROM messages \
          WHERE type='user' AND timestamp IS NOT NULL \
-           AND timestamp >= datetime('now', ?){prov} \
+           AND timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?){prov} \
          GROUP BY dow, hour"
     );
     let mut stmt = c.prepare(&sql)?;
