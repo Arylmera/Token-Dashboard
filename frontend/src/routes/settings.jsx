@@ -21,7 +21,8 @@ import { LevelCard } from "./settings/level-card.jsx";
 export const Settings = ({ themeIdx, onPickTheme }) => {
   const [plan, setPlan] = useState((D.plan && D.plan.plan) || "api");
   const [saving, setSaving] = useState(false);
-  const [limitsEnabled, setLimitsEnabled] = useState(false);
+  // null until the server answered: "off" makes BadgeCard drop a 5h or weekly choice.
+  const [limitsEnabled, setLimitsEnabled] = useState(null);
   const [limitsSaving, setLimitsSaving] = useState(false);
   const [limitsLoaded, setLimitsLoaded] = useState(false);
   const [level, setLevel] = useState(1);
@@ -33,7 +34,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
   useEffect(() => {
     let cancelled = false;
     fetch("/api/preferences")
-      .then((r) => r.json())
+      .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (cancelled || !d) return;
         setLimitsEnabled(liveLimitsOn(d));
@@ -130,7 +131,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
         <PlanCard plan={plan} saving={saving} onPick={onPick} />
         {plan === "api" && <BudgetCard />}
         <LimitsCard
-          enabled={limitsEnabled}
+          enabled={!!limitsEnabled}
           onChange={onToggleLimits}
           loaded={limitsLoaded}
           saving={limitsSaving}
@@ -139,8 +140,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
       </SettingsGroup>
 
       <SettingsGroup title="Limits &amp; alerts" description="dock indicator + budget threshold notifications">
-        {/* undefined until known: "off" makes the card drop a 5h or weekly choice */}
-        <BadgeCard limitsEnabled={limitsLoaded ? limitsEnabled : undefined} />
+        <BadgeCard limitsEnabled={limitsEnabled} />
         <ThresholdPicker />
       </SettingsGroup>
 

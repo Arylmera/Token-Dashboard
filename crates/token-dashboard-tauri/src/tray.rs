@@ -157,11 +157,11 @@ fn apply_dock_badge(app: &AppHandle, label: &str) {
 /// The dock can only render a handful of glyphs before they get clipped.
 #[cfg(any(target_os = "macos", test))]
 fn dock_label(label: &str) -> String {
-    match label.split_once(" left") {
+    if label.starts_with("100%") {
         // "100% left" does not fit; the share alone does.
-        Some((pct, _)) if pct.len() > 3 => pct.to_string(),
-        _ => label.chars().take(8).collect(),
+        return "100%".into();
     }
+    label.chars().take(8).collect()
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -293,6 +293,7 @@ mod tests {
         });
         assert_eq!(format_metric("5h", &d), "100% left (5h window)");
         assert_eq!(dock_label("100% left (5h window)"), "100%");
+        assert_eq!(dock_label("100% used (5h window)"), "100%");
         assert_eq!(dock_label("42% left (weekly window)"), "42% left");
         assert_eq!(format_metric("weekly", &d), "42% left (weekly window)");
         d["badge_window_mode"] = json!("used");
