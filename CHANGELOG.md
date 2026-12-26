@@ -28,7 +28,8 @@ human-curated highlights.
 - Prices that you edit in Settings are used in every cost: overview, projects,
   sessions, prompts, tags, budgets, alerts, tips and exports. The
   `TOKEN_DASHBOARD_PRICING` file also reaches the budget, burn-rate, anomaly
-  and tool-cost reports.
+  and tool-cost reports. Two rough estimates keep the standard Sonnet price: the
+  cost of a skill, and the Sonnet side of the right-size tip.
 - The right-size tip computes its savings from the price table, not from old
   fixed prices that made them about 3.5 times too high.
 - The Overview page shows the priced cost of each day and each project.
