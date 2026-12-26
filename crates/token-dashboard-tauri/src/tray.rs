@@ -10,6 +10,8 @@ use tauri::{
     AppHandle,
 };
 
+use token_dashboard_core::queries::local_midnight;
+
 use crate::browser::open_browser;
 use crate::update::spawn_app_update_check;
 use crate::widget::spawn_widget;
@@ -92,9 +94,7 @@ pub(crate) fn build_tray(app: &AppHandle, base_url: &str) -> tauri::Result<()> {
 /// Spawn a tokio task that refreshes the tray tooltip every 60s with the
 /// currently-selected badge metric. The `badge_metric` preference picks
 /// which value to show (tokens, cost, burn, 5h, weekly) and so which
-/// endpoint to read, see `metric_path`. All-time /api/overview is two full scans of
-/// `messages` (~3s on a large history), so a 5s tick kept most of a core
-/// busy around the clock for a tooltip nobody is hovering.
+/// endpoint to read, see `metric_path`.
 pub(crate) fn spawn_tray_updater(app: AppHandle, base_url: String) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
@@ -170,11 +170,15 @@ fn apply_dock_badge(_app: &AppHandle, _label: &str) {
 }
 
 /// The endpoint that answers for a badge metric.
-fn metric_path(metric: &str) -> &'static str {
+fn metric_path(metric: &str) -> String {
     match metric {
-        "burn" => "/api/hourly?hours=1",
-        "5h" | "weekly" => "/api/limits",
-        _ => "/api/overview",
+        "burn" => "/api/hourly?hours=1".into(),
+        "5h" | "weekly" => "/api/limits".into(),
+        // Tokens and cost are those of today.
+        _ => {
+            let since = local_midnight().expect("in-memory SQLite answers");
+            format!("/api/overview?since={since}")
+        }
     }
 }
 
@@ -270,6 +274,15 @@ mod tests {
             format_metric("tokens", &json!({ "input_tokens": -1234 })),
             "-1,234 tokens"
         );
+    }
+
+    #[test]
+    fn tokens_and_cost_start_at_local_midnight() {
+        for metric in ["tokens", "cost", "unknown"] {
+            let path = metric_path(metric);
+            let since = path.strip_prefix("/api/overview?since=").expect(&path);
+            assert_eq!(since.len(), "2026-01-01T00:00:00.000Z".len());
+        }
     }
 
     #[test]

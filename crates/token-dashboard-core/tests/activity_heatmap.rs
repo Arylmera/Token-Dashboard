@@ -9,7 +9,7 @@
 use rusqlite::Connection;
 use tempfile::TempDir;
 use token_dashboard_core::init_db;
-use token_dashboard_core::queries::{activity_heatmap, hourly_breakdown};
+use token_dashboard_core::queries::{self, activity_heatmap, hourly_breakdown};
 
 fn seed(c: &Connection, uuid: &str, mtype: &str, ts_expr: &str) {
     // ts_expr is a SQL datetime() expression so timestamps stay relative to
@@ -86,6 +86,21 @@ fn the_window_starts_at_its_time_not_at_midnight() {
     assert_eq!(cells.iter().map(|c| c.turns).sum::<i64>(), 1);
     let old = hourly_breakdown(&db, 24, None).unwrap();
     assert!(old.iter().all(|h| h.hour_ago < 24), "{old:?}");
+}
+
+#[test]
+fn local_midnight_is_the_start_of_the_local_day() {
+    let since = queries::local_midnight().unwrap();
+    let (clock, hours): (String, f64) = Connection::open_in_memory()
+        .unwrap()
+        .query_row(
+            "SELECT strftime('%H:%M:%f', ?1, 'localtime'), (julianday('now') - julianday(?1)) * 24",
+            [&since],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(clock, "00:00:00.000");
+    assert!((0.0..25.1).contains(&hours), "{since}");
 }
 
 #[test]

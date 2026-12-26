@@ -70,6 +70,8 @@ human-curated highlights.
   was installed with npm. With some characters in it, the run did not start.
 - Links that leave the app are opened by Windows itself, not through a command
   line.
+- The tray tooltip (and the badge on the macOS dock) shows the tokens and the
+  cost of today. It showed the total of all time.
 
 ## [5.1.14] - 2026-12-25
 

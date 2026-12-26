@@ -227,6 +227,15 @@ pub(crate) fn open_ro<P: AsRef<Path>>(db: P) -> rusqlite::Result<PooledConn> {
     Ok(PooledConn { conn: Some(c), key })
 }
 
+/// The last local midnight, as a stored timestamp.
+pub fn local_midnight() -> rusqlite::Result<String> {
+    Connection::open_in_memory()?.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', 'localtime', 'start of day', 'utc')",
+        [],
+        |r| r.get(0),
+    )
+}
+
 pub fn overview_totals<P: AsRef<Path>>(
     db: P,
     since: Option<&str>,
