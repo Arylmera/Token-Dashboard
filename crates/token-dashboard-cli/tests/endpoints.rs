@@ -1321,3 +1321,27 @@ async fn sessions_order_by_cost_ranks_before_the_limit() {
     let (_, recent) = get_json(&fx.state, "/api/sessions?limit=2").await;
     assert_eq!(ids(&recent), ["s4", "s3"]);
 }
+
+#[tokio::test]
+async fn uploads_over_two_megabytes_reach_the_database_routes_only() {
+    let fx = setup_with_jsonl(&[]);
+    let big = vec![b'x'; 3 * 1024 * 1024];
+    let (status, body) = post_bytes(&fx.state, "/api/import.db", big.clone(), &[]).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("not a SQLite database"));
+
+    let mut blob = make_synthetic_db();
+    blob.resize(3 * 1024 * 1024, 0);
+    let (status, _) = post_bytes(
+        &fx.state,
+        "/api/sources/add",
+        blob,
+        &[("X-Source-Filename", "big.db")],
+    )
+    .await;
+    assert_ne!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    let long = json!({ "plan": "x".repeat(3 * 1024 * 1024) });
+    let (status, _) = post_json(&fx.state, "/api/plan", &long).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}

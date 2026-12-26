@@ -71,6 +71,8 @@ pub(crate) struct OkResponse {
 /// at `/web/` and `/` so the Tauri shell can boot the same routes the
 /// 3.x server serves.
 pub fn app(state: AppState) -> Router {
+    // Databases only: every other body keeps axum's 2 MB limit.
+    let upload = axum::extract::DefaultBodyLimit::max(crate::util::MAX_UPLOAD_BYTES);
     let mut router = Router::new()
         .route("/api/health", get(health))
         .route("/api/openapi.json", get(openapi))
@@ -142,10 +144,10 @@ pub fn app(state: AppState) -> Router {
         .route("/api/plan", post(set_plan_handler))
         .route("/api/tips/dismiss", post(tips_dismiss_handler))
         .route("/api/sessions/:sid/tags", post(session_tags_post))
-        .route("/api/sources/add", post(sources_add))
+        .route("/api/sources/add", post(sources_add).layer(upload))
         .route("/api/sources/:name/toggle", post(sources_toggle))
         .route("/api/sources/:name/delete", post(sources_delete))
-        .route("/api/import.db", post(import_db))
+        .route("/api/import.db", post(import_db).layer(upload))
         .route("/api/pricing", get(pricing_get))
         .route("/api/export.csv", get(export_csv))
         .route("/api/export.json", get(export_json))
