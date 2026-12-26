@@ -15,6 +15,17 @@ export const ScanErrorBanner = () => {
   );
 };
 
+export const LoadErrorBanner = () => {
+  const msg = D.loadError;
+  if (!msg) return null;
+  return (
+    <div className="a-banner tone-bad">
+      <strong>Some figures could not be loaded — they are missing or out of date</strong>
+      <span className="a-banner-detail"> · {msg}</span>
+    </div>
+  );
+};
+
 export const BudgetAlertBanner = () => {
   const a = D.budgetAlerts;
   if (!a) return null;

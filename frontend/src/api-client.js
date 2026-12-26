@@ -128,6 +128,12 @@ const _landed = {};
 let _loading = false;      // bootstrap still fetching the slower reports
 let _bootstrap = null;     // its promise while in flight
 
+// Per key: the URL whose answer is stored, and the error of the last request.
+const _urls = {};
+const _failed = new Map();
+
+// Never rejects: a failed request leaves the other answers in place and shows
+// in MOCK_DATA.loadError.
 async function _fetchKeys(keys, ctx) {
   const generation = _generation;
   // Entries can resolve to the same URL (the 30-day overview and the default
@@ -141,19 +147,28 @@ async function _fetchKeys(keys, ctx) {
     const entry = REG.find((e) => e.key === k);
     const turn = _asked[k] = (_asked[k] || 0) + 1;
     const stale = () => generation !== _generation || turn < (_landed[k] || 0);
+    const url = entry.url(ctx);
     try {
-      const v = await get(entry.url(ctx));
+      const v = await get(url);
       if (stale()) return;
       _landed[k] = turn;
+      _urls[k] = url;
+      _failed.delete(k);
       _cache[k] = v;
       _fetchedAt[k] = Date.now();
     } catch (err) {
       if (stale()) return;
-      if (entry.fallback) _cache[k] = entry.fallback();
-      else throw err;
+      if (entry.fallback) {
+        _cache[k] = entry.fallback();
+        return;
+      }
+      _failed.set(k, String((err && err.message) || err));
+      // Figures of another range must not stay under the new title.
+      if (_urls[k] !== url) delete _cache[k];
     }
   });
   await Promise.all(tasks);
+  _cache.loadError = [..._failed.values()][0] || null;
 }
 
 function _ctx(range) {

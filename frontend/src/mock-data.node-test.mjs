@@ -267,7 +267,7 @@ test("changed preferences reach MOCK_DATA with a td:data event", async () => {
 });
 
 test("RELOAD_STATIC recovers the preferences after a failed first load", async () => {
-  const { data, api } = await boot({ "/api/overview": undefined });
+  const { data, api } = await boot({ "/api/preferences": undefined });
   assert.equal(data().prefs, null);
   // Changed since: the first load may have cached the old answer.
   api["/api/preferences"] = { theme: "forge" };
@@ -385,4 +385,33 @@ test("a budget alert stays on the page after the server recorded it", async () =
   assert.deepEqual(data().budgetAlerts, { subscription_mode: false, percent: 81, newly_crossed: [50, 80] });
   await send("scan_complete", { messages: 1 });
   assert.deepEqual(data().budgetAlerts.newly_crossed, []);
+});
+
+test("one failed request does not block a range change, and says so", async () => {
+  const { api, data } = await boot();
+  const daily = api["/api/daily"];
+  delete api["/api/daily"];
+  api["/api/tools"] = [{ tool_name: "Grep", calls: 8 }];
+  await window.RELOAD_RANGE("7d");
+  assert.equal(data().totals.rangeLabel, "7 days");
+  assert.deepEqual(data().tools.map((t) => t.name), ["Grep"]);
+  assert.deepEqual(data().daily, [], "no figures of the old range");
+  assert.match(data().loadError, /daily/);
+  api["/api/daily"] = daily;
+  await window.RELOAD_RANGE("7d");
+  assert.equal(data().loadError, null);
+  assert.equal(data().daily.length, 2);
+});
+
+test("a failed refresh of the same range keeps the figures", async () => {
+  const { api, data } = await boot();
+  delete api["/api/daily"];
+  await window.RELOAD_DATA();
+  assert.equal(data().daily.length, 2);
+  assert.match(data().loadError, /daily/);
+});
+
+test("a synced prompt says where its text is", async () => {
+  const { data } = await boot({ "/api/prompts": [{ user_uuid: "u", prompt_text: "", prompt_chars: 9 }] });
+  assert.equal(data().prompts[0].preview, "(text on the other machine)");
 });

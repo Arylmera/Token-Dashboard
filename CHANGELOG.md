@@ -72,6 +72,9 @@ human-curated highlights.
   line.
 - The tray tooltip (and the badge on the macOS dock) shows the tokens and the
   cost of today. It showed the total of all time.
+- When one report fails, the change of range goes on: the other figures appear
+  and a banner names the failed request. Before, all the old figures stayed
+  under the new title.
 
 ## [5.1.14] - 2026-12-25
 

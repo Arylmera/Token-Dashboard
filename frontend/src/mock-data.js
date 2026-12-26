@@ -389,6 +389,7 @@ export function buildMockData(c, { range, plusKey, loading }) {
     toolCosts:     c.toolCosts || { tools: [], mcp_servers: [], total_cost_usd: 0, days: 30 },
     anomalies:     Array.isArray(c.anomalies) ? c.anomalies : [],
     scanError:     c.scanError || null,
+    loadError:     c.loadError || null,
     loading,
   };
 }
