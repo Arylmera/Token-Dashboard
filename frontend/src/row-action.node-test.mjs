@@ -16,7 +16,8 @@ test("rowAction runs on click, Enter and Space, and the row takes focus", () => 
   props.onClick();
   assert.equal(press(props, "Enter").prevented, true);
   assert.equal(press(props, " ").prevented, true, "Space must not scroll the page");
-  assert.equal(runs, 3);
+  assert.equal(press(props, "Enter", { repeat: true }).prevented, true);
+  assert.equal(runs, 3, "a held key runs once");
 });
 
 test("rowAction leaves other keys and nested controls alone", () => {

@@ -8,6 +8,6 @@ export const rowAction = (run) => ({
   onKeyDown: (e) => {
     if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
     e.preventDefault();
-    run();
+    if (!e.repeat) run(); // a held key must not toggle the row over and over
   },
 });
