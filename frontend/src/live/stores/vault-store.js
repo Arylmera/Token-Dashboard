@@ -6,6 +6,7 @@ export const vaultPathStore = createStore("");
 // Bumped by every choice: an older lookup must not overwrite it.
 let choice = 0;
 let defaultRoot = "";
+let saving = Promise.resolve();
 
 /** Choose the vault folder; "" goes back to the default. The choice is a
  *  preference on the server: the app opens on another port each time, and the
@@ -13,15 +14,13 @@ let defaultRoot = "";
 export async function setVaultPath(path) {
   choice++;
   if (path) vaultPathStore.set(path);
-  try {
-    await fetch("/api/preferences", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ vault_path: path }),
-    });
-  } catch {
-    /* server gone: the choice holds for this window */
-  }
+  // A failed save is no error: the choice holds for this window.
+  saving = fetch("/api/preferences", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ vault_path: path }),
+  }).catch(() => {});
+  await saving;
   if (!path) await initVaultPath();
 }
 
@@ -69,6 +68,7 @@ async function findDefaultRoot() {
  */
 export async function initVaultPath() {
   const asked = choice;
+  await saving; // or the answer is the folder of before
   let path = "";
   try {
     path = (await (await fetch("/api/preferences", { cache: "no-store" })).json()).vault_path || "";

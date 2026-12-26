@@ -6,7 +6,10 @@ let saved = "";
 let online = true;
 globalThis.fetch = async (_url, init) => {
   if (!online) throw new Error("offline");
-  if (init.body) saved = JSON.parse(init.body).vault_path;
+  if (init.body) {
+    await new Promise((r) => setTimeout(r, 10));
+    saved = JSON.parse(init.body).vault_path;
+  }
   return { json: async () => ({ vault_path: saved || null }) };
 };
 const calls = [];
@@ -61,4 +64,12 @@ test("vaultStore: a server that does not answer changes nothing", async () => {
   await w.initVaultPath();
   online = true;
   assert.equal(w.vaultPathStore.get(), "E:\\vault");
+});
+
+test("vaultStore: a lookup during the save does not bring the old folder back", async () => {
+  const w = await load();
+  await w.setVaultPath("C:\\old");
+  const save = w.setVaultPath("D:\\new");
+  await Promise.all([w.initVaultPath(), save]);
+  assert.equal(w.vaultPathStore.get(), "D:\\new");
 });
