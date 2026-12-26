@@ -42,6 +42,8 @@ human-curated highlights.
 - Prompts today, turns per session and the activity map count only the prompts
   you typed. They also counted tool results and subagent prompts, about ten
   times too many.
+- Wasted prompts finds the answer of nearly every long prompt, with the same
+  pairing as the expensive prompts report. It matched about one in ten.
 
 ## [5.1.14] - 2026-12-25
 
