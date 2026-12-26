@@ -68,6 +68,8 @@ human-curated highlights.
   once after the next pull. Its first part stayed and was added to the total.
 - On Windows, a message from Live reaches Claude unchanged when Claude Code
   was installed with npm. With some characters in it, the run did not start.
+- Links that leave the app are opened by Windows itself, not through a command
+  line.
 
 ## [5.1.14] - 2026-12-25
 
