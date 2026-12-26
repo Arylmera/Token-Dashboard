@@ -545,7 +545,7 @@ export const Sessions = () => {
       // before the next /api/sessions fetch lands.
       session.tags = resp.tags;
       setRevision((n) => n + 1);
-      if (window.RELOAD_DATA) window.RELOAD_DATA();
+      if (window.RELOAD_KEYS) window.RELOAD_KEYS(["sessionsRaw", "topSessionsRaw", "tagsResp"]).catch(() => {});
     }
   };
   if (!selected) {

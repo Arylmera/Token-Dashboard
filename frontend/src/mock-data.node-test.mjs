@@ -53,7 +53,7 @@ const API = {
 };
 
 let copy = 0;
-async function boot(over = {}) {
+async function boot(over = {}, search = "") {
   const api = { ...API, ...over };
   const sources = [];
   const calls = [];
@@ -61,7 +61,7 @@ async function boot(over = {}) {
   const document = { documentElement: { dataset: {} } };
   Object.assign(globalThis, {
     document,
-    window: { location: { search: "" }, dispatchEvent(e) { events.push(e.type); } },
+    window: { location: { search }, dispatchEvent(e) { events.push(e.type); } },
     CustomEvent: class { constructor(type) { this.type = type; } },
     EventSource: class {
       constructor(url) { this.url = url; this.on = {}; sources.push(this); }
@@ -263,4 +263,32 @@ test("RELOAD_STATIC recovers the preferences after a failed first load", async (
   api["/api/preferences"] = { theme: "forge" };
   await window.RELOAD_STATIC();
   assert.deepEqual(data().prefs, { theme: "forge" });
+});
+
+test("the widget window loads only its tiles' data, with the same values", async () => {
+  const full = (await boot({ "/api/limits": { five_hour: { percent: 4 } } })).data();
+  const { calls, data, sources } = await boot({ "/api/limits": { five_hour: { percent: 4 } } }, "?w=widget");
+  const paths = () => [...new Set(calls.map((u) => u.split("?")[0]))].sort();
+  const wanted = ["/api/hourly", "/api/limits", "/api/overview", "/api/preferences", "/api/prompts", "/api/sessions", "/api/skills"];
+  assert.deepEqual(paths(), wanted);
+  // What Widget() in widget.jsx reads.
+  const tiles = (d) => ({
+    ...Object.fromEntries(["today", "burn", "limits", "hourly", "hourlyDetail", "activeSession", "lastPrompt", "promptsToday", "idleSince", "skillOfDay", "wow", "mom", "peakHour", "prefs"].map((k) => [k, d[k]])),
+    totals: Object.fromEntries(["allTokens", "cost", "month", "today", "todayTokens", "week", "weekTokens", "yesterday"].map((k) => [k, d.totals[k]])),
+  });
+  assert.deepEqual(tiles(data()), tiles(full));
+  calls.length = 0;
+  sources[0].emit("scan_complete", { messages: 1, days: ["2026-04-15"], sessions: ["zz"], projects: ["a"], models: ["m"] });
+  await settle();
+  assert.ok(calls.length > 0);
+  assert.deepEqual(paths().filter((p) => !wanted.includes(p)), []);
+});
+
+test("RELOAD_KEYS refetches only the entries it names", async () => {
+  const { api, calls, data } = await boot();
+  api["/api/tips"] = [];
+  calls.length = 0;
+  await window.RELOAD_KEYS(["tips"]);
+  assert.deepEqual(calls, ["/api/tips"]);
+  assert.deepEqual(data().tips, []);
 });

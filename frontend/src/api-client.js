@@ -60,6 +60,7 @@ const withProvider = (url) => {
 //   windowSince(range) — only for ["days"]; returns ISO since-bound or null
 //   first      — needed by the first screen; the bootstrap paints once these land
 //                (never a route that writes: it can wait on the running scan)
+//   widget     — feeds a tile of the desktop widget, whose window loads only these
 //   fallback() — only for endpoints that may legitimately 404 / error; called on fetch failure
 //
 // loadAll runs every entry. (Tasks 4–5 add loadDelta + loadStatic.)
@@ -67,19 +68,21 @@ const withProvider = (url) => {
 // at most this often. Range changes, reloads and midnight still refetch them.
 const SLOW_MS = 10 * 60_000;
 
+const _windowName = new URLSearchParams(window.location.search).get("w") || "";
+
 const REG = [
-  { key: "overviewAll", first: true,   trigger: "any",   url: () => withProvider("/api/overview") },
-  { key: "overview30", first: true,    trigger: "days",  windowSince: () => isoDaysAgo(30), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(30))}`) },
-  { key: "overview7", first: true,     trigger: "days",  windowSince: () => isoDaysAgo(7),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(7))}`) },
-  { key: "overviewToday", first: true, trigger: "days",  windowSince: () => isoDaysAgo(0),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(0))}`) },
-  { key: "overviewYday", first: true,  trigger: "days",  windowSince: () => isoDaysAgo(1),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(1))}&until=${encodeURIComponent(isoDaysAgo(0))}`) },
+  { key: "overviewAll", widget: true, first: true,   trigger: "any",   url: () => withProvider("/api/overview") },
+  { key: "overview30", widget: true, first: true,    trigger: "days",  windowSince: () => isoDaysAgo(30), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(30))}`) },
+  { key: "overview7", widget: true, first: true,     trigger: "days",  windowSince: () => isoDaysAgo(7),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(7))}`) },
+  { key: "overviewToday", widget: true, first: true, trigger: "days",  windowSince: () => isoDaysAgo(0),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(0))}`) },
+  { key: "overviewYday", widget: true, first: true,  trigger: "days",  windowSince: () => isoDaysAgo(1),  url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(1))}&until=${encodeURIComponent(isoDaysAgo(0))}`) },
   { key: "overviewRange", first: true, trigger: "days",  windowSince: (r) => r, url: ({ rangeSince, rangeUntil }) => withProvider(`/api/overview${rangeQuery(rangeSince, rangeUntil)}`) },
   { key: "overviewPlus", first: true,  trigger: "days",  windowSince: () => _plusSince(), url: ({ plusSince }) => withProvider(`/api/overview${plusSince ? `?since=${encodeURIComponent(plusSince)}` : ""}`) },
   { key: "daily", first: true,         trigger: "days",  windowSince: (r) => r, url: ({ rangeSince, rangeUntil }) => withProvider(`/api/daily${rangeQuery(rangeSince, rangeUntil)}`) },
   { key: "dailyPlus", first: true,     trigger: "days",  windowSince: () => _plusSince(), url: ({ plusSince }) => withProvider(`/api/daily${plusSince ? `?since=${encodeURIComponent(plusSince)}` : ""}`) },
   { key: "projects", first: true,      trigger: "projects", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/projects${rangeQuery(rangeSince, rangeUntil)}`) },
   { key: "tools",         trigger: "any",   url: ({ rangeSince, rangeUntil }) => withProvider(`/api/tools${rangeQuery(rangeSince, rangeUntil)}`) },
-  { key: "sessionsRaw",   trigger: "sessions", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/sessions${rangeQuery(rangeSince, rangeUntil)}${rangeQuery(rangeSince, rangeUntil) ? "&" : "?"}limit=50`) },
+  { key: "sessionsRaw", widget: true,   trigger: "sessions", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/sessions${rangeQuery(rangeSince, rangeUntil)}${rangeQuery(rangeSince, rangeUntil) ? "&" : "?"}limit=50`) },
   { key: "topSessionsRaw", trigger: "sessions", url: () => withProvider(`/api/sessions?order=cost&limit=50`), fallback: () => [] },
   { key: "skills",        trigger: "any",   url: ({ rangeSince, rangeUntil }) => withProvider(`/api/skills${rangeQuery(rangeSince, rangeUntil)}`) },
   { key: "byModel", first: true,       trigger: "models", url: ({ rangeSince, rangeUntil }) => withProvider(`/api/by-model${rangeQuery(rangeSince, rangeUntil)}`) },
@@ -96,21 +99,21 @@ const REG = [
       parts.push("limit=50", "sort=tokens");
       return withProvider(`/api/prompts?${parts.join("&")}`);
     } },
-  { key: "hourlyRaw", first: true,     trigger: "days",  windowSince: () => isoDaysAgo(1), url: () => withProvider("/api/hourly?hours=24"), fallback: () => [] },
+  { key: "hourlyRaw", widget: true, first: true,     trigger: "days",  windowSince: () => isoDaysAgo(1), url: () => withProvider("/api/hourly?hours=24"), fallback: () => [] },
   { key: "activityRaw",   trigger: "any",   url: () => withProvider("/api/activity?days=7"), fallback: () => [] },
-  { key: "recentPromptsRaw", trigger: "sessions", url: () => withProvider("/api/prompts?sort=recent&limit=5"), fallback: () => [] },
-  { key: "prevWeekOv",    minAgeMs: SLOW_MS, trigger: "days",  windowSince: () => isoDaysAgo(14), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(14))}&until=${encodeURIComponent(isoDaysAgo(7))}`), fallback: () => ({}) },
-  { key: "prevMonthOv",   minAgeMs: SLOW_MS, trigger: "days",  windowSince: () => isoDaysAgo(60), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(60))}&until=${encodeURIComponent(isoDaysAgo(30))}`), fallback: () => ({}) },
-  { key: "skillsToday",   trigger: "days",  windowSince: () => isoDaysAgo(0), url: () => withProvider(`/api/skills?since=${encodeURIComponent(isoDaysAgo(0))}`), fallback: () => [] },
+  { key: "recentPromptsRaw", widget: true, trigger: "sessions", url: () => withProvider("/api/prompts?sort=recent&limit=5"), fallback: () => [] },
+  { key: "prevWeekOv", widget: true,    minAgeMs: SLOW_MS, trigger: "days",  windowSince: () => isoDaysAgo(14), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(14))}&until=${encodeURIComponent(isoDaysAgo(7))}`), fallback: () => ({}) },
+  { key: "prevMonthOv", widget: true,   minAgeMs: SLOW_MS, trigger: "days",  windowSince: () => isoDaysAgo(60), url: () => withProvider(`/api/overview?since=${encodeURIComponent(isoDaysAgo(60))}&until=${encodeURIComponent(isoDaysAgo(30))}`), fallback: () => ({}) },
+  { key: "skillsToday", widget: true,   trigger: "days",  windowSince: () => isoDaysAgo(0), url: () => withProvider(`/api/skills?since=${encodeURIComponent(isoDaysAgo(0))}`), fallback: () => [] },
   { key: "tips",          minAgeMs: SLOW_MS, trigger: "any",   url: () => "/api/tips", fallback: () => [] },
   { key: "planResp", first: true,      trigger: "static", url: () => "/api/plan",   fallback: () => ({ plan: "max" }) },
-  { key: "limitsResp", first: true,    trigger: "static", url: () => "/api/limits", fallback: () => null },
+  { key: "limitsResp", widget: true, first: true,    trigger: "static", url: () => "/api/limits", fallback: () => null },
   { key: "budgetResp", first: true,    trigger: "static", url: () => "/api/budget", fallback: () => null },
   { key: "budgetAlerts",  trigger: "any",    url: () => "/api/budget-alerts", fallback: () => null },
   { key: "phaseResp",     trigger: "any",   url: ({ rangeSince, rangeUntil }) => withProvider(`/api/phase-split${rangeQuery(rangeSince, rangeUntil)}`), fallback: () => null },
   { key: "tagsResp",      trigger: "static", url: () => "/api/tags", fallback: () => [] },
-  { key: "prefsResp", first: true,     trigger: "static", url: () => "/api/preferences", fallback: () => null },
-];
+  { key: "prefsResp", widget: true, first: true,     trigger: "static", url: () => "/api/preferences", fallback: () => null },
+].filter((e) => _windowName !== "widget" || e.widget);
 
 const _cache = {};   // last-known raw value per key, mutated by _fetchKeys
 const _fetchedAt = {};   // epoch ms of each key's last successful fetch
@@ -220,11 +223,15 @@ async function setCustomRange(since, until) {
   }
 }
 
+// Refetch just these entries, after an edit that touches nothing else.
+async function reloadKeys(keys) {
+  await _fetchKeys(keys, _ctx(currentRange));
+  _rebuildMockData(currentRange);
+}
+
 async function setPromptQuery(q) {
   currentPromptQuery = (q || "").trim();
-  // Only the prompts endpoint depends on the query; refetch just that slice.
-  await _fetchKeys(["prompts"], _ctx(currentRange));
-  _rebuildMockData(currentRange);
+  await reloadKeys(["prompts"]); // the only endpoint that depends on the query
 }
 
 async function loadDelta(hint) {
@@ -245,7 +252,6 @@ async function loadStatic() {
 
 // The Live pop-out and the setup help never read MOCK_DATA. Live is even
 // pre-created hidden at startup, so loading there doubled every launch query.
-const _windowName = new URLSearchParams(window.location.search).get("w") || "";
 const _needsData = _windowName !== "live-window" && _windowName !== "setup-help";
 
 window.DATA_READY = !_needsData ? Promise.resolve() : new Promise((resolve) => {
@@ -260,6 +266,7 @@ window.DATA_READY = !_needsData ? Promise.resolve() : new Promise((resolve) => {
 window.RELOAD_DATA   = loadAll;     // back-compat alias
 window.RELOAD_RANGE  = reloadRange;
 window.RELOAD_STATIC = loadStatic;
+window.RELOAD_KEYS   = reloadKeys;
 window.SET_CUSTOM_RANGE = setCustomRange;
 window.SET_PROMPT_QUERY = setPromptQuery;
 // Provider filter — currentProvider is read lazily by withProvider()
