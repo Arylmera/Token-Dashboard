@@ -59,6 +59,8 @@ human-curated highlights.
 - Notes and transcripts open in the Explorer on macOS and Linux.
 - The 5h tile of the widget shows the used share. It always showed 0 %, and
   shows a dash when no limit is known.
+- With live limits, the weekly forecast starts at the beginning of the week.
+  It gave the reset date for every user.
 
 ## [5.1.14] - 2026-12-25
 

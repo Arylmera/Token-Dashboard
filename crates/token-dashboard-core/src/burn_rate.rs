@@ -191,7 +191,13 @@ fn subscription_days_remaining(
     conn: &Connection,
     weekly: &LimitWindow,
 ) -> (Option<f64>, Option<String>) {
-    let Some(anchor) = weekly.anchor.as_deref() else {
+    // A live window's anchor is its reset, so its start is a week earlier.
+    let (from, shift) = if weekly.source == "server" {
+        (weekly.resets_at.as_deref(), "-7 days")
+    } else {
+        (weekly.anchor.as_deref(), "+0 days")
+    };
+    let Some(from) = from else {
         return (None, None);
     };
     // SQLite julianday handles ISO timestamps directly. Use it everywhere
@@ -199,8 +205,8 @@ fn subscription_days_remaining(
     // (no chrono dep on core).
     let days_since_anchor: f64 = conn
         .query_row(
-            "SELECT julianday('now') - julianday(?1)",
-            params![anchor],
+            "SELECT julianday('now') - julianday(?1, ?2)",
+            params![from, shift],
             |r| r.get(0),
         )
         .unwrap_or(0.0);
@@ -591,5 +597,35 @@ mod tests {
             assert!(br.weekly_used_tokens.unwrap_or(0) > 0);
             assert!(br.projected_exhaustion_date.is_some());
         }
+    }
+
+    /// The live headers give the reset only: half the week is gone, 80 % is
+    /// used, so the last 20 % lasts 3.5 * 0.2 / 0.8 days.
+    #[test]
+    fn live_weekly_limit_projects_from_the_start_of_its_week() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        set_plan(&conn, "max");
+        let reset: String = conn
+            .query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+84 hours')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for (k, v) in [
+            ("limits_source", "oauth"),
+            ("limits_enabled", "1"),
+            ("limits_weekly_pct_server", "0.8"),
+            ("limits_weekly_reset_at", reset.as_str()),
+        ] {
+            conn.execute("INSERT OR REPLACE INTO plan (k, v) VALUES (?1, ?2)", [k, v])
+                .unwrap();
+        }
+        drop(conn);
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyTokens);
+        let days = br.days_remaining.unwrap();
+        assert!((days - 0.875).abs() < 0.01, "days={days}");
     }
 }
