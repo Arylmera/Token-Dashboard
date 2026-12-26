@@ -86,7 +86,8 @@ fn codex_provider_ingests_rollout_with_usage_and_tools() {
         "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, prompt_text, output_tokens) VALUES \
          ('u', 'other', 'p', 'user', '2026-05-22T10:00:00Z', 'hi', 0), \
          ('v', 'other', 'p', 'user', '2026-05-22T10:01:00Z', 'go on', 0), \
-         ('a', 'other', 'p', 'assistant', '2026-05-22T10:00:01Z', NULL, 5)",
+         ('a', 'other', 'p', 'assistant', '2026-05-22T10:00:01Z', NULL, 5), \
+         ('w', 'unanswered', 'p', 'user', '2026-05-22T11:00:00Z', 'hello?', 0)",
     )
     .unwrap();
     let turns = |provider| {
@@ -94,9 +95,9 @@ fn codex_provider_ingests_rollout_with_usage_and_tools() {
         let totals = queries::overview_totals(&db_path, None, None, provider).unwrap();
         (totals.turns, map.iter().map(|cell| cell.turns).sum::<i64>())
     };
-    assert_eq!(turns(None), (3, 3));
+    assert_eq!(turns(None), (4, 4));
     assert_eq!(turns(Some("codex")), (1, 1));
-    assert_eq!(turns(Some("claude")), (2, 2));
+    assert_eq!(turns(Some("claude")), (3, 3));
 }
 
 /// Smoke check against the developer's real `~/.codex/sessions/` tree.
