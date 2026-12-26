@@ -91,8 +91,8 @@ pub(crate) fn build_tray(app: &AppHandle, base_url: &str) -> tauri::Result<()> {
 
 /// Spawn a tokio task that refreshes the tray tooltip every 60s with the
 /// currently-selected badge metric. The `badge_metric` preference picks
-/// which value to show (tokens, cost, burn, 5h, weekly); /api/overview
-/// provides the raw numbers. All-time /api/overview is two full scans of
+/// which value to show (tokens, cost, burn, 5h, weekly) and so which
+/// endpoint to read, see `metric_path`. All-time /api/overview is two full scans of
 /// `messages` (~3s on a large history), so a 5s tick kept most of a core
 /// busy around the clock for a tooltip nobody is hovering.
 pub(crate) fn spawn_tray_updater(app: AppHandle, base_url: String) {
@@ -101,7 +101,7 @@ pub(crate) fn spawn_tray_updater(app: AppHandle, base_url: String) {
         loop {
             interval.tick().await;
             let prefs_url = format!("{base_url}/api/preferences");
-            let overview_url = format!("{base_url}/api/overview");
+            let base_url = base_url.clone();
             let snapshot =
                 tokio::task::spawn_blocking(move || -> Option<(String, serde_json::Value)> {
                     let prefs: serde_json::Value = ureq::get(&prefs_url)
@@ -110,26 +110,30 @@ pub(crate) fn spawn_tray_updater(app: AppHandle, base_url: String) {
                         .ok()?
                         .into_json()
                         .ok()?;
-                    let overview: serde_json::Value = ureq::get(&overview_url)
-                        .timeout(Duration::from_secs(2))
-                        .call()
-                        .ok()?
-                        .into_json()
-                        .ok()?;
-                    let metric = prefs
-                        .get("badge_metric")
-                        .and_then(|v| v.as_str())
+                    let metric = prefs["badge_metric"]
+                        .as_str()
                         .unwrap_or("tokens")
                         .to_string();
-                    Some((metric, overview))
+                    let mut data: serde_json::Value =
+                        ureq::get(&format!("{base_url}{}", metric_path(&metric)))
+                            .timeout(Duration::from_secs(2))
+                            .call()
+                            .ok()?
+                            .into_json()
+                            .ok()?;
+                    if let Some(o) = data.as_object_mut() {
+                        let mode = prefs["badge_window_mode"].clone();
+                        o.insert("badge_window_mode".into(), mode);
+                    }
+                    Some((metric, data))
                 })
                 .await
                 .ok()
                 .flatten();
-            let Some((metric, overview)) = snapshot else {
+            let Some((metric, data)) = snapshot else {
                 continue;
             };
-            let display = format_metric(&metric, &overview);
+            let display = format_metric(&metric, &data);
             if let Some(tray) = app.tray_by_id("main") {
                 let _ = tray.set_tooltip(Some(format!("Token Dashboard\n{display}")));
             }
@@ -157,9 +161,18 @@ fn apply_dock_badge(_app: &AppHandle, _label: &str) {
     // Other platforms surface the same info via the tray tooltip.
 }
 
-/// Format the chosen badge_metric for display in the tray tooltip.
-/// Mirrors the python tray's display logic.
-fn format_metric(metric: &str, overview: &serde_json::Value) -> String {
+/// The endpoint that answers for a badge metric.
+fn metric_path(metric: &str) -> &'static str {
+    match metric {
+        "burn" => "/api/hourly?hours=1",
+        "5h" | "weekly" => "/api/limits",
+        _ => "/api/overview",
+    }
+}
+
+/// Format the chosen badge_metric for display in the tray tooltip, from the
+/// answer of `metric_path` (plus `badge_window_mode` for the limit windows).
+fn format_metric(metric: &str, data: &serde_json::Value) -> String {
     fn fmt_int(n: i64) -> String {
         // Thousands grouping with `,` — matches python f"{n:,}".
         let s = n.to_string();
@@ -183,20 +196,46 @@ fn format_metric(metric: &str, overview: &serde_json::Value) -> String {
 
     match metric {
         "cost" => {
-            let usd = overview
-                .get("cost_usd")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
+            let usd = data.get("cost_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
             format!("${usd:.2}")
+        }
+        "burn" => {
+            // The widget's burn tile reads the same slot.
+            let usd = data[0]["cost_usd"].as_f64().unwrap_or(0.0);
+            format!("${usd:.2}/h")
+        }
+        "5h" | "weekly" => {
+            let (win, name) = if metric == "5h" {
+                (&data["five_hour"], "5h window")
+            } else {
+                (&data["weekly"], "weekly window")
+            };
+            // Anthropic's values need a sync, local estimates need a cap.
+            let known = if win["source"] == "server" {
+                &win["anchor"]
+            } else {
+                &win["cap"]
+            };
+            let (key, word) = if data["badge_window_mode"] == "used" {
+                ("pct_used", "used")
+            } else {
+                ("pct_remaining", "left")
+            };
+            match win[key].as_f64() {
+                Some(pct) if !known.is_null() => {
+                    format!("{:.0}% {word} ({name})", pct * 100.0)
+                }
+                _ => format!("no data ({name})"),
+            }
         }
         // "tokens" is the default; any unknown metric falls into the same
         // branch (matches python tray.js behaviour).
         _ => {
-            let inp = overview
+            let inp = data
                 .get("input_tokens")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            let out = overview
+            let out = data
                 .get("output_tokens")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
@@ -208,7 +247,7 @@ fn format_metric(metric: &str, overview: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_metric;
+    use super::{format_metric, metric_path};
     use serde_json::json;
 
     #[test]
@@ -216,13 +255,43 @@ mod tests {
         let o = json!({ "cost_usd": 12.345, "input_tokens": 1_234_000, "output_tokens": 567 });
         assert_eq!(format_metric("cost", &o), "$12.35");
         assert_eq!(format_metric("tokens", &o), "1,234,567 tokens");
-        // Every metric without a branch of its own falls back to tokens.
-        assert_eq!(format_metric("weekly", &o), "1,234,567 tokens");
+        assert_eq!(format_metric("unknown", &o), "1,234,567 tokens");
         assert_eq!(format_metric("cost", &json!({})), "$0.00");
         assert_eq!(format_metric("tokens", &json!({})), "0 tokens");
         assert_eq!(
             format_metric("tokens", &json!({ "input_tokens": -1234 })),
             "-1,234 tokens"
         );
+    }
+
+    #[test]
+    fn tooltip_shows_the_burn_rate_of_the_last_hour() {
+        assert_eq!(metric_path("burn"), "/api/hourly?hours=1");
+        let hour = json!([{ "hour_ago": 0, "cost_usd": 3.456 }]);
+        assert_eq!(format_metric("burn", &hour), "$3.46/h");
+        assert_eq!(format_metric("burn", &json!([])), "$0.00/h");
+    }
+
+    #[test]
+    fn tooltip_shows_a_limit_window_as_left_or_used() {
+        assert_eq!(metric_path("5h"), "/api/limits");
+        assert_eq!(metric_path("weekly"), "/api/limits");
+        let mut d = json!({
+            "badge_window_mode": "remaining",
+            "five_hour": { "source": "jsonl", "cap": 100, "anchor": null,
+                           "pct_used": 0.0, "pct_remaining": 1.0 },
+            "weekly": { "source": "server", "cap": null, "anchor": "2026-01-01T00:00:00Z",
+                        "pct_used": 0.584, "pct_remaining": 0.416 },
+        });
+        assert_eq!(format_metric("5h", &d), "100% left (5h window)");
+        assert_eq!(format_metric("weekly", &d), "42% left (weekly window)");
+        d["badge_window_mode"] = json!("used");
+        assert_eq!(format_metric("weekly", &d), "58% used (weekly window)");
+        // Never synced, or a plan without a cap: say so, not 0 % or 100 %.
+        d["weekly"]["anchor"] = json!(null);
+        d["five_hour"]["cap"] = json!(null);
+        assert_eq!(format_metric("weekly", &d), "no data (weekly window)");
+        assert_eq!(format_metric("5h", &d), "no data (5h window)");
+        assert_eq!(format_metric("5h", &json!({})), "no data (5h window)");
     }
 }
