@@ -148,11 +148,19 @@ pub(crate) fn spawn_tray_updater(app: AppHandle, base_url: String) {
 #[cfg(target_os = "macos")]
 fn apply_dock_badge(app: &AppHandle, label: &str) {
     let _ = app.set_dock_visibility(true);
-    // Trim very long labels — the dock can only render a handful of
-    // glyphs before they get clipped.
-    let trimmed: String = label.chars().take(8).collect();
+    let trimmed = dock_label(label);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.set_badge_label(Some(trimmed));
+    }
+}
+
+/// The dock can only render a handful of glyphs before they get clipped.
+#[cfg(any(target_os = "macos", test))]
+fn dock_label(label: &str) -> String {
+    match label.split_once(" left") {
+        // "100% left" does not fit; the share alone does.
+        Some((pct, _)) if pct.len() > 3 => pct.to_string(),
+        _ => label.chars().take(8).collect(),
     }
 }
 
@@ -247,7 +255,7 @@ fn format_metric(metric: &str, data: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_metric, metric_path};
+    use super::{dock_label, format_metric, metric_path};
     use serde_json::json;
 
     #[test]
@@ -284,6 +292,8 @@ mod tests {
                         "pct_used": 0.584, "pct_remaining": 0.416 },
         });
         assert_eq!(format_metric("5h", &d), "100% left (5h window)");
+        assert_eq!(dock_label("100% left (5h window)"), "100%");
+        assert_eq!(dock_label("42% left (weekly window)"), "42% left");
         assert_eq!(format_metric("weekly", &d), "42% left (weekly window)");
         d["badge_window_mode"] = json!("used");
         assert_eq!(format_metric("weekly", &d), "58% used (weekly window)");

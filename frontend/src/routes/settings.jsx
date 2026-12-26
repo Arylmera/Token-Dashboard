@@ -139,7 +139,8 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
       </SettingsGroup>
 
       <SettingsGroup title="Limits &amp; alerts" description="dock indicator + budget threshold notifications">
-        <BadgeCard limitsEnabled={limitsEnabled} />
+        {/* undefined until known: "off" makes the card drop a 5h or weekly choice */}
+        <BadgeCard limitsEnabled={limitsLoaded ? limitsEnabled : undefined} />
         <ThresholdPicker />
       </SettingsGroup>
 
