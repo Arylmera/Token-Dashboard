@@ -63,6 +63,7 @@ human-curated highlights.
   It gave the reset date for every user.
 - A pull from another machine that answers with something unreadable, or that
   cannot be stored, shows its error in Settings.
+- A failed database export removes its temporary copy.
 
 ## [5.1.14] - 2026-12-25
 

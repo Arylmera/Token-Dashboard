@@ -1,5 +1,7 @@
 //! CSV, JSON and SQLite exports.
 
+use std::path::Path;
+
 use axum::extract::{Query, State};
 use serde::Serialize;
 use token_dashboard_core::{
@@ -170,24 +172,27 @@ pub(crate) async fn export_json(
     Ok(resp)
 }
 
+/// Backup to `tmp` (sqlite handles locking cleanly that way), read into memory,
+/// then return. Mirrors the python helper. The caller removes `tmp`.
+fn backup_bytes(db: &Path, tmp: &Path) -> rusqlite::Result<Vec<u8>> {
+    {
+        let src = rusqlite::Connection::open(db)?;
+        let mut dst = rusqlite::Connection::open(tmp)?;
+        let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
+        backup.run_to_completion(64, std::time::Duration::from_millis(0), None)?;
+    }
+    std::fs::read(tmp).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+}
+
 pub(crate) async fn export_db(
     State(s): State<AppState>,
 ) -> Result<axum::response::Response, ApiError> {
     let path = s.db_path.clone();
-    let body = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<u8>> {
-        // Backup to a tempfile (sqlite handles locking cleanly that way),
-        // read into memory, then return. Mirrors the python helper.
+    let body = tokio::task::spawn_blocking(move || {
         let tmp = tempfile_path()?;
-        {
-            let src = rusqlite::Connection::open(path.as_ref())?;
-            let mut dst = rusqlite::Connection::open(&tmp)?;
-            let backup = rusqlite::backup::Backup::new(&src, &mut dst)?;
-            backup.run_to_completion(64, std::time::Duration::from_millis(0), None)?;
-        }
-        let bytes = std::fs::read(&tmp)
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let bytes = backup_bytes(path.as_ref(), &tmp);
         let _ = std::fs::remove_file(&tmp);
-        Ok(bytes)
+        bytes
     })
     .await
     .map_err(|e| ApiError::internal(format!("join: {e}")))?
