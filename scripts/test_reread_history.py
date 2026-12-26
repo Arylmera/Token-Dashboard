@@ -25,7 +25,7 @@ CREATE TABLE plan (k TEXT PRIMARY KEY, v TEXT);
 INSERT INTO messages VALUES ('a', 'm', 5), ('b', 'n', 6);
 INSERT INTO tool_calls (message_uuid, use_id) VALUES ('a', 't');
 INSERT INTO usage_hourly VALUES ('2026-12-01T10', 2);
-INSERT INTO plan VALUES ('plan', 'max');
+INSERT INTO plan VALUES ('plan', 'max'), ('scanner_version', '2');
 """
 
 
@@ -158,6 +158,17 @@ class Reread(unittest.TestCase):
     def test_it_refuses_a_database_that_the_app_would_empty(self):
         self.sql("ALTER TABLE tool_calls DROP COLUMN use_id")
         self.refused("tool_calls.use_id is missing")
+
+    def test_it_refuses_before_the_new_version_has_run(self):
+        self.sql("DELETE FROM plan WHERE k = 'scanner_version'")
+        self.refused("has not opened this database")
+
+    def test_the_way_back_is_shown_before_the_marks_go(self):
+        with mock.patch.object(reread, "clear_marks", side_effect=OSError("stop")):
+            code, out = self.call("--run")
+        self.assertEqual(code, 1)
+        self.assertIn("To go back", out)
+        self.assertNotIn("Done. Start", out)
 
     def test_a_bad_backup_stops_the_run(self):
         real = reread.counts

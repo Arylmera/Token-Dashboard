@@ -208,6 +208,24 @@ pub fn init_db<P: AsRef<Path>>(path: P) -> rusqlite::Result<()> {
     migrate_add_fts(&conn)?;
     crate::rollup::migrate(&conn)?;
     ensure_analyzed(&conn)?;
+    mark_scanner_version(&conn)?;
+    Ok(())
+}
+
+/// `scripts/reread-history.py` waits for this mark: a version that has never
+/// opened the database may still lose tool calls, and would do so again.
+fn mark_scanner_version(conn: &Connection) -> rusqlite::Result<()> {
+    let marked: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM plan WHERE k = 'scanner_version')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !marked {
+        conn.execute(
+            "INSERT OR IGNORE INTO plan (k, v) VALUES ('scanner_version', '2')",
+            [],
+        )?;
+    }
     Ok(())
 }
 

@@ -34,7 +34,7 @@ COUNTED = ("messages", "tool_calls", "usage_hourly", "files", "plan")
 
 
 class Refused(Exception):
-    """The run stops here and the database is as it was."""
+    """The run stops here; the marks are as they were."""
 
 
 def running_apps():
@@ -89,9 +89,16 @@ def check_schema(conn):
     ):
         if column not in columns(conn, table):
             raise Refused(
-                f"{table}.{column} is missing: this is not a database of the current "
+                f"{table}.{column} is missing: this database is of an old "
                 "version. Start the new version once, quit it, and run this again."
             )
+    # Written by the first version that keeps all tool calls. With an older one
+    # the re-read would lose them again.
+    if not conn.execute("SELECT 1 FROM plan WHERE k = 'scanner_version'").fetchone():
+        raise Refused(
+            "the new version has not opened this database yet. Install it, start "
+            "it once, quit it, and run this again."
+        )
 
 
 def done_at(conn):
@@ -210,6 +217,8 @@ def reread(db, run):
         print(f"Database: {db} ({gb(size_of(db))})")
         print(f"Transcripts to read again: {len(here)}")
         print(f"Transcripts that are gone: {len(gone)} (their figures stay as they are)")
+        if gone:
+            print("  If they are on a drive that is not connected, connect it first.")
         if not here:
             print("Nothing to do.")
             return
@@ -217,14 +226,16 @@ def reread(db, run):
         if not run:
             print("Nothing is changed. Add --run to do it, once the new version is installed.")
             return
-        print("Making and checking the backup. This can take some minutes.", flush=True)
+        print("Making and checking the backup. This can take some minutes.")
+        print("Do not start the app before you see 'Done'.", flush=True)
         backup = make_backup(conn, db)
+        # Everything that can fail comes before the marks are cleared.
         print(f"Backup: {backup}")
+        print(how_to_go_back(db, backup), flush=True)
         clear_marks(conn, here)
     finally:
         conn.close()
     print("Done. Start the app: it reads the transcripts again in the background.")
-    print(how_to_go_back(db, backup))
     print("Delete the backup when you are satisfied with the figures.")
 
 
@@ -241,10 +252,12 @@ def main(argv=None):
     parser.add_argument("--db", default=default_db(), help="default: %(default)s")
     parser.add_argument("--run", action="store_true", help="do it; without this, only show")
     args = parser.parse_args(argv)
+    # A symlink has its -wal file beside the real database.
+    db = os.path.realpath(args.db)
     try:
-        reread(args.db, args.run)
+        reread(db, args.run)
     except (Refused, sqlite3.Error, OSError) as e:
-        print(f"Stopped, the database is unchanged: {e}", file=sys.stderr)
+        print(f"Stopped: {e}", file=sys.stderr)
         return 1
     return 0
 

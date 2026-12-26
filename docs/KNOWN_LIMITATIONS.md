@@ -58,7 +58,8 @@ python scripts/reread-history.py --run    # backup, check, clear the scan marks
 
 The next start reads all transcripts again in the background, about half an
 hour for 10 GB. Transcripts that Claude Code has deleted cannot be read again:
-their figures stay as they are. The script needs free space for twice the
+their figures stay as they are. The script refuses until the
+new version has opened the database once. It needs free space for twice the
 database, and prints how to go back.
 
 ## Running two dashboards against the same DB
