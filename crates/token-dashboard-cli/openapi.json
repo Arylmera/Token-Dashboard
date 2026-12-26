@@ -909,7 +909,7 @@
         "tags": ["write"],
         "summary": "Add a machine",
         "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "properties": {"label": {"type": "string"}, "base_url": {"type": "string"}, "bearer": {"type": "string"}}, "required": ["label", "base_url"]}}}},
-        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "400": { "description": "empty label or address, or an address already in the list", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }}
       }
     },
     "/api/remote-sources/{id}": {
@@ -934,7 +934,7 @@
         "tags": ["io"],
         "summary": "Pull from a machine now",
         "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
-        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}}
+        "responses": {"200": {"description": "OK", "content": {"application/json": {"schema": {"type": "object"}}}}, "400": { "description": "the machine is switched off", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }, "404": { "description": "unknown machine", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }}
       }
     },
     "/api/export.json": {

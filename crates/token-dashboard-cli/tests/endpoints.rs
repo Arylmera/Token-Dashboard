@@ -1347,6 +1347,37 @@ async fn uploads_over_two_megabytes_reach_the_database_routes_only() {
 }
 
 #[tokio::test]
+async fn remote_source_input_errors_are_client_errors() {
+    let fx = setup_with_jsonl(&[]);
+    let url = "/api/remote-sources";
+    let ok = json!({ "label": "desk", "base_url": "http://127.0.0.1:9" });
+    for bad in [
+        json!({ "label": "  ", "base_url": "http://127.0.0.1:9" }),
+        json!({ "label": "desk", "base_url": "/" }),
+    ] {
+        let (status, body) = post_json(&fx.state, url, &bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("required"));
+    }
+    let (status, row) = post_json(&fx.state, url, &ok).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = post_json(&fx.state, url, &ok).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "same address twice");
+
+    let (status, _) = post_json(&fx.state, &format!("{url}/999/sync"), &json!({})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let id = row["id"].as_i64().unwrap();
+    post_json(
+        &fx.state,
+        &format!("{url}/{id}/toggle"),
+        &json!({ "enabled": false }),
+    )
+    .await;
+    let (status, _) = post_json(&fx.state, &format!("{url}/{id}/sync"), &json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "disabled source");
+}
+
+#[tokio::test]
 async fn day_lists_equal_costs_in_one_order() {
     let mut records = Vec::new();
     for i in 0..12 {

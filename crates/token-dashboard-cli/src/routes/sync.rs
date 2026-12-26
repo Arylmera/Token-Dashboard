@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::errors::{blocking, blocking_unit, ApiError};
+use crate::errors::{blocking, blocking_unit, run_db, ApiError};
 use crate::state::AppState;
 
 // --- multi-machine sync (plan 11) ---------------------------------------
@@ -172,7 +172,7 @@ pub(crate) async fn remote_sources_add(
     Json(body): Json<AddRemoteBody>,
 ) -> Result<Json<token_dashboard_core::remote_sources::RemoteSource>, ApiError> {
     let path = s.db_path.clone();
-    blocking(move || {
+    let added = run_db(move || {
         token_dashboard_core::remote_sources::add(
             path.as_ref(),
             &body.label,
@@ -180,7 +180,14 @@ pub(crate) async fn remote_sources_add(
             body.bearer.as_deref().filter(|s| !s.is_empty()),
         )
     })
-    .await
+    .await?;
+    added.map(Json).map_err(|e| match e {
+        rusqlite::Error::InvalidParameterName(msg) => ApiError::bad_request(msg),
+        e if e.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) => {
+            ApiError::bad_request("this address is already in the list")
+        }
+        e => ApiError::internal(format!("db: {e}")),
+    })
 }
 
 pub(crate) async fn remote_sources_delete(
@@ -220,6 +227,16 @@ pub(crate) async fn remote_sources_sync(
     State(s): State<AppState>,
     AxumPath(id): AxumPath<i64>,
 ) -> Result<Json<token_dashboard_core::sync_snapshot::MergeStats>, ApiError> {
+    let path = s.db_path.clone();
+    let source =
+        blocking(move || token_dashboard_core::remote_sources::get(path.as_ref(), id)).await?;
+    match source.0 {
+        None => return Err(ApiError::not_found("unknown remote source")),
+        Some(row) if !row.enabled => {
+            return Err(ApiError::bad_request("remote source disabled"));
+        }
+        Some(_) => {}
+    }
     let path = s.db_path.clone();
     let join_result = tokio::task::spawn_blocking(move || {
         crate::remote_sync::pull_remote_once(path.as_ref(), id)
