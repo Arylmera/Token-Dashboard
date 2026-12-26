@@ -4,7 +4,7 @@ use std::path::Path;
 
 use axum::{extract::State, http::StatusCode, response::Json};
 use serde::Serialize;
-use token_dashboard_core::scanner::evict_prior_snapshots;
+use token_dashboard_core::scanner::{evict_prior_snapshots, summarize_tools};
 
 use crate::errors::ApiError;
 use crate::state::AppState;
@@ -132,7 +132,7 @@ fn merge_attached(conn: &rusqlite::Connection) -> Result<ImportResponse, String>
         [],
     )
     .map_err(|e| format!("insert messages: {e}"))?;
-    keep_last_lines(conn).map_err(|e| format!("replace earlier lines: {e}"))?;
+    let kept = keep_last_lines(conn).map_err(|e| format!("replace earlier lines: {e}"))?;
     let msg_added: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM _td_new_msgs WHERE keep IS NULL",
@@ -179,6 +179,9 @@ fn merge_attached(conn: &rusqlite::Connection) -> Result<ImportResponse, String>
             [],
         )
         .map_err(|e| format!("insert tool_calls: {e}"))? as i64;
+    for uuid in &kept {
+        summarize_tools(conn, uuid).map_err(|e| format!("list tool calls: {e}"))?;
+    }
     conn.execute("DROP TABLE _td_new_msgs", [])
         .map_err(|e| format!("drop temp: {e}"))?;
 
@@ -213,8 +216,9 @@ fn merge_attached(conn: &rusqlite::Connection) -> Result<ImportResponse, String>
 }
 
 /// An answer is counted once: its last line wins, as in the scanner. Exports
-/// taken before and after that line hold different ones.
-fn keep_last_lines(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+/// taken before and after that line hold different ones. Gives the lines that
+/// replaced others.
+fn keep_last_lines(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
     let mut lines = conn.prepare(
         "SELECT DISTINCT m.session_id, m.message_id FROM _td_new_msgs n \
          JOIN messages m ON m.uuid = n.uuid \
@@ -225,8 +229,9 @@ fn keep_last_lines(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     if answers.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
+    let mut kept = Vec::with_capacity(answers.len());
     // On a tie the line that was here before stays.
     let mut last = conn.prepare(
         "SELECT uuid FROM messages m WHERE session_id = ?1 AND message_id = ?2 \
@@ -241,6 +246,7 @@ fn keep_last_lines(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
         let keep: String = last.query_row([session, answer], |r| r.get(0))?;
         replaced.execute([session, answer, &keep])?;
         evict_prior_snapshots(conn, session, answer, &keep)?;
+        kept.push(keep);
     }
-    Ok(())
+    Ok(kept)
 }

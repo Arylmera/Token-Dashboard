@@ -876,6 +876,18 @@ async fn import_db_counts_an_answer_once() {
             )
             .unwrap();
         assert_eq!((n, tokens, tools, on_last), (2, 51, 2, 2));
+        // The session page reads the calls from this column.
+        let listed: String = c
+            .query_row(
+                "SELECT tool_calls_json FROM messages WHERE uuid = 'l2'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            listed.contains("Read") && listed.contains("Bash"),
+            "{listed}"
+        );
         let hourly: i64 = c
             .query_row("SELECT SUM(output_tokens) FROM usage_hourly", [], |r| {
                 r.get(0)
