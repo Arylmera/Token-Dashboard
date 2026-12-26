@@ -95,6 +95,7 @@ Sensible defaults — override only when you need to.
 cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets --workspace -- -D warnings
+npm --prefix frontend test
 ```
 
 Frontend smoke check:

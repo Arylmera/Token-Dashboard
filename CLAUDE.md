@@ -101,6 +101,7 @@ Env vars (Tauri shell uses sensible defaults; the headless cli respects `PORT` +
 cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets --workspace -- -D warnings
+npm --prefix frontend test
 ```
 
 Frontend smoke check:
