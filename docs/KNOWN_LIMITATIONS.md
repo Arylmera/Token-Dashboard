@@ -44,6 +44,23 @@ The first scan on a heavy user's machine reads tens of MB across
 hundreds of JSONLs. Subsequent scans are incremental (size +
 byte-offset tracking in the `files` table), so they're fast.
 
+## Tool calls are missing from history read by 5.1.14 or earlier
+
+Those versions kept only the tool calls of the last line of an answer. New
+lines are read correctly, but the app never reads old ones again by itself. To
+fill the gap, start the new version once, quit it (also in the tray), and run
+[`scripts/reread-history.py`](../scripts/reread-history.py):
+
+```bash
+python scripts/reread-history.py          # shows what it would do
+python scripts/reread-history.py --run    # backup, check, clear the scan marks
+```
+
+The next start reads all transcripts again in the background, about half an
+hour for 10 GB. Transcripts that Claude Code has deleted cannot be read again:
+their figures stay as they are. The script needs free space for twice the
+database, and prints how to go back.
+
 ## Running two dashboards against the same DB
 
 Both will fight over the SQLite file and produce inconsistent numbers

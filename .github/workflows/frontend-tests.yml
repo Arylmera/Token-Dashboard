@@ -25,3 +25,6 @@ jobs:
       - name: Run frontend unit tests
         working-directory: frontend
         run: npm test
+
+      - name: Run script tests
+        run: python3 scripts/test_reread_history.py

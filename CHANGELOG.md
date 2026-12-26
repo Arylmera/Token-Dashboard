@@ -93,6 +93,8 @@ human-curated highlights.
   plan).
 - "Import DB" counts an answer once when two exports of the same machine hold
   different lines of it.
+- `scripts/reread-history.py` reads all transcripts again, once, to recover
+  the tool calls that earlier versions lost. It makes a checked backup first.
 
 ## [5.1.14] - 2026-12-25
 

@@ -190,3 +190,52 @@ fn rescan_with_same_content_does_not_duplicate_tool_calls() {
         "rescan must not duplicate tool_calls — INSERT needs to clear per-message first"
     );
 }
+
+/// `scripts/reread-history.py` clears the marks of the transcripts on disk.
+/// The history of a transcript that is gone stays, row by row.
+#[test]
+fn a_reread_keeps_the_rows_of_a_missing_transcript() {
+    let fx = setup();
+    let gone = fx.proj_dir.join("gone.jsonl");
+    let mut old = assistant_with_tool_use("g1", "msg-g", "2026-04-09T00:00:00Z", 70);
+    old["sessionId"] = json!("gone");
+    write_jsonl(&gone, &[old]);
+    write_jsonl(
+        &jsonl_path(&fx),
+        &[
+            user_record(),
+            assistant_with_tool_use("a1", "msg-a", "2026-04-10T00:00:01Z", 5),
+            assistant_with_tool_use("a2", "msg-a", "2026-04-10T00:00:02Z", 30),
+        ],
+    );
+    scan_dir(&fx.proj_root, &fx.db).unwrap();
+    let dump = || -> Vec<String> {
+        let c = Connection::open(&fx.db).unwrap();
+        let mut rows = Vec::new();
+        for sql in [
+            "SELECT json_array(uuid, session_id, timestamp, message_id, output_tokens, tool_calls_json) \
+             FROM messages ORDER BY uuid",
+            "SELECT json_array(message_uuid, session_id, tool_name, target, use_id, timestamp) \
+             FROM tool_calls ORDER BY message_uuid, use_id",
+            "SELECT json_array(hour, session_id, type, n, output_tokens) \
+             FROM usage_hourly ORDER BY hour, session_id, type",
+        ] {
+            let mut stmt = c.prepare(sql).unwrap();
+            let found = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.extend(found.map(Result::unwrap));
+        }
+        rows
+    };
+    let before = dump();
+    assert_eq!(before.iter().filter(|r| r.contains("\"gone\"")).count(), 3);
+
+    fs::remove_file(&gone).unwrap();
+    Connection::open(&fx.db)
+        .unwrap()
+        .execute("DELETE FROM files WHERE path LIKE '%s1.jsonl'", [])
+        .unwrap();
+    init_db(&fx.db).unwrap();
+    let stats = scan_dir(&fx.proj_root, &fx.db).unwrap();
+    assert_eq!(stats.messages, 3, "the transcript on disk was read again");
+    assert_eq!(dump(), before);
+}

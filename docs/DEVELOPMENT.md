@@ -96,6 +96,7 @@ cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets --workspace -- -D warnings
 npm --prefix frontend test
+python scripts/test_reread_history.py
 ```
 
 Frontend smoke check:
