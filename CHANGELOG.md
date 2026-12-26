@@ -28,8 +28,8 @@ human-curated highlights.
 - Prices that you edit in Settings are used in every cost: overview, projects,
   sessions, prompts, tags, budgets, alerts, tips and exports. The
   `TOKEN_DASHBOARD_PRICING` file also reaches the budget, burn-rate, anomaly
-  and tool-cost reports. Two rough estimates keep the standard Sonnet price: the
-  cost of a skill, and the Sonnet side of the right-size tip.
+  and tool-cost reports. The cost of a skill and
+  the Sonnet side of the right-size tip follow the newest Sonnet model.
 - The right-size tip computes its savings from the price table, not from old
   fixed prices that made them about 3.5 times too high.
 - The Overview page shows the priced cost of each day and each project.
@@ -86,6 +86,8 @@ human-curated highlights.
   note shows as text.
 - The freshness badge says stale after five minutes without a scan, not after
   30 seconds without new usage. The cockpit theme uses the same rule.
+- With local limits too, the weekly forecast counts down to the reset when the
+  limit holds until then. Before, it said "cap reached" on the reset date.
 
 ## [5.1.14] - 2026-12-25
 

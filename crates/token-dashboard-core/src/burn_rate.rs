@@ -38,13 +38,11 @@ pub struct DailySpend {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum CapMode {
-    /// Subscription plan + weekly token cap available; days are how long
-    /// until either the cap is exhausted or the window resets, whichever
-    /// comes first.
+    /// Subscription plan whose weekly cap runs out before the window resets;
+    /// days are how long until then.
     WeeklyTokens,
-    /// Subscription plan without a projectable token cap; days are how
-    /// long until the weekly window resets. Honest fallback that matches
-    /// what subscription users actually care about.
+    /// Subscription plan without a projectable token cap, or with one that
+    /// holds; days are how long until the weekly window resets.
     WeeklyReset,
     /// API plan with `budget_monthly_usd` configured.
     UsdMonthly,
@@ -71,8 +69,8 @@ pub struct BurnRate {
     pub weekly_used_tokens: Option<i64>,
     /// Subscription-only: ISO timestamp when the weekly window resets.
     pub weekly_resets_at: Option<String>,
-    /// Days until the cap is exhausted at the current burn rate, clamped
-    /// (for subscription) to days-until-reset. `None` when no cap is
+    /// Days until the cap is exhausted at the current burn rate, or (for
+    /// subscription) until the reset when that comes first. `None` when no cap is
     /// configured or the burn rate is zero.
     pub days_remaining: Option<f64>,
     /// ISO date (`YYYY-MM-DD`) the cap is projected to be exhausted.
@@ -185,8 +183,8 @@ pub fn burn_rate<P: AsRef<Path>>(
 ///    that catches "you'll throttle before the weekly reset" for users
 ///    whose plan has no hardcoded cap in `pricing.json`.
 ///
-/// Both paths clamp to days-until-reset so we never project past the
-/// window boundary, and return `None` when we don't have enough signal.
+/// Both paths return `None` when the limit holds until the reset, or when we
+/// don't have enough signal.
 fn subscription_days_remaining(
     conn: &Connection,
     weekly: &LimitWindow,
@@ -259,10 +257,9 @@ fn subscription_days_remaining(
         .filter(|d| *d > 0.0);
 
     let days = match days_to_reset {
-        // Live: the limit holds until the reset, so there is no "cap reached".
-        Some(reset) if weekly.source == "server" && days_to_cap >= reset => return (None, None),
-        Some(reset) => days_to_cap.min(reset),
-        None => days_to_cap,
+        // The limit holds until the reset, so there is no "cap reached".
+        Some(reset) if days_to_cap >= reset => return (None, None),
+        _ => days_to_cap,
     };
     if !days.is_finite() || days < 0.0 {
         return (None, None);
@@ -641,5 +638,36 @@ mod tests {
         let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         assert_eq!(br.cap_mode, CapMode::WeeklyReset);
         assert!((br.days_remaining.unwrap() - 3.5).abs() < 0.01);
+    }
+
+    /// The same rule with local limits: 1M of 180M tokens in half a week.
+    #[test]
+    fn local_weekly_limit_that_holds_counts_down_to_the_reset() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        set_plan(&conn, "max");
+        conn.execute(
+            "INSERT OR REPLACE INTO plan (k, v) VALUES \
+             ('limits_weekly_reset_at', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+84 hours'))",
+            [],
+        )
+        .unwrap();
+        let hour_ago: String = conn
+            .query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        insert_assistant(&conn, "a", &hour_ago, "claude-sonnet-4-6", 1_000_000);
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyReset);
+        assert!((br.days_remaining.unwrap() - 3.5).abs() < 0.01);
+
+        // 150M of 180M in the same time: the cap comes first.
+        insert_assistant(&conn, "b", &hour_ago, "claude-sonnet-4-6", 149_000_000);
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyTokens);
+        assert!((br.days_remaining.unwrap() - 0.7).abs() < 0.01);
     }
 }
