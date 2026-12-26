@@ -52,7 +52,7 @@ Claude Code writes one JSONL file per session to `~/.claude/projects/<project-sl
 
 ## Conventions
 
-- **Fully local.** No telemetry, no remote calls for user data. Tests run offline. **Exception:** the limits sync (`cli/src/oauth.rs`) makes one Anthropic API call with the local Claude Code login to read rate-limit headers. It runs on `POST /api/limits/sync_oauth`, and by itself at startup and after a scan that found new messages while `limits_source` is `oauth`, which is the default (at most one post-scan sync per throttle window; `limits_enabled` does not stop it). An expired login is refreshed first, which writes the new tokens back to Claude Code's credential store on Windows and Linux.
+- **Fully local.** No telemetry, no remote calls for user data. Tests run offline. **Exception:** the limits sync (`cli/src/oauth.rs`) makes one Anthropic API call with the local Claude Code login to read rate-limit headers. It runs on `POST /api/limits/sync_oauth`, and by itself at startup and after a scan that found new messages while `limits_source` is `oauth`, which is the default (at most one per throttle window after a success, failed syncs retry on the next such scan; `limits_enabled` does not stop it). An expired login is refreshed first, which writes the new tokens back to Claude Code's credential store on Windows and Linux.
 - **rusqlite parameter binding always.** Any `format!()` in a SQL statement must interpolate only internal, caller-controlled values (column names, placeholder lists). User-reachable values go through `?` via `params!` or `params_from_iter`.
 - **Streaming-snapshot dedup.** When adding scanner logic that joins the `messages` table, remember `(session_id, message_id)` is the dedup key, not `uuid`. See `scanner::evict_prior_snapshots` and the migration note in `db::migrate_add_message_id`.
 - **Launch queries stay on covering indexes.** `messages` rows are wide and the DB reaches several GB, so a windowed report that fetches them takes tens of seconds when the OS cache is cold (warm timings hide it). Aggregate over `usage_hourly`, or over `idx_messages_usage` / `idx_tools_usage` via `INDEXED BY`; extend the index when a report needs another column. A new index can also divert a query that names none (the prompts report went from 0.3 s to 75 s): re-time every report after adding one. In the frontend registry (`api-client.js`), only cheap endpoints may carry `first: true`: they gate the first paint.
@@ -92,6 +92,8 @@ Env vars (Tauri shell uses sensible defaults; the headless cli respects `PORT` +
 | `CLAUDE_PROJECTS_DIR`        | `~/.claude/projects`                 |
 | `TOKEN_DASHBOARD_PRICING`    | (embedded copy of `pricing.json`)    |
 | `TOKEN_DASHBOARD_STATIC`     | (auto-detected, points at `frontend/`) |
+| `TOKEN_DASHBOARD_SYNC_TOKEN` | (unset; a token that lets other machines pull `/api/sync/snapshot`) |
+| `TOKEN_DASHBOARD_HOST_ID`    | (host name; how this machine signs its snapshot) |
 
 ## Verifying changes
 

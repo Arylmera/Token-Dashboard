@@ -112,19 +112,26 @@ sudo dpkg -i token-dashboard.deb
 
 ## Privacy
 
-Your transcripts, prompts and costs stay on your machine: scanning,
-parsing, pricing, the SSE feed and the tips engine run against local
-files only. The app makes these network calls:
+No telemetry, no account. Scanning, parsing, pricing, the SSE feed and
+the tips engine run against local files only, and nothing you typed is
+sent anywhere unless you turn on one of the last two items here. The
+app uses the network for:
 
 - **Rate limits.** With the default limits source (`oauth`), it uses your
   local Claude Code login to make a tiny Anthropic Messages API call and
   read the rate-limit headers. This runs at startup, after scans that
-  found new messages, and from the **Sync limits** button. An expired
+  found new messages, and from the **Sync now** button. An expired
   login is refreshed first. The limits switch in Settings hides the
   panel but does not stop these calls; setting the `limits_source`
-  preference to `jsonl` does (`POST /api/preferences`).
+  preference to `jsonl` does (`POST /api/preferences`), until the
+  switch is turned on again.
 - **Updates.** The desktop app asks GitHub for new releases.
-- **Other machines.** Only if you add remote sources in Settings.
+- **Other machines.** Off by default. If you add a remote source, the
+  app pulls usage data from it. If you share this machine, anyone on
+  your network who has the token can read its usage data, which includes
+  tool targets: file paths, shell commands, URLs and search queries.
+- **Live tab.** When you start or resume a session there, the app runs
+  the `claude` CLI, which talks to Anthropic as it does in a terminal.
 
 ## Developer documentation
 

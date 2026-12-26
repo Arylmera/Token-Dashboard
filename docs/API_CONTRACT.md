@@ -25,14 +25,14 @@ use `addEventListener("<name>", …)`; `onmessage` receives nothing.
 | Event | Sent when |
 | --- | --- |
 | `hello` | on connect; carries the current `scan_error`, or `null` |
-| `scan_complete` | a scan stored new rows; lists the sessions, projects, days and models it touched |
+| `scan_complete` | a scan stored new rows (lists the sessions, projects, days and models it touched), or a database was imported (no lists) |
 | `scan_error` | scans start to fail, or work again (`message: null`) |
 | `limits_refreshed` | new rate-limit values are stored |
-| `preferences` | a preference changed |
+| `preferences` | a preference changed, except the two limit reset times |
 | `sources` | a source was added, switched or removed |
 | `tags` | the tags of a session changed |
 | `budget_alert` | a monthly, weekly or five-hour threshold is crossed |
-| `remote_sync_complete` | a pull from another machine finished |
+| `remote_sync_complete` | a scheduled pull from another machine stored rows or failed; a pull started by request answers in its response only |
 | `lagged` | this client fell behind and missed events: read everything again |
 
 A comment line every 15 s keeps an idle connection open. An idle scan sends no

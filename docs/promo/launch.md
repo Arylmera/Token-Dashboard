@@ -24,7 +24,7 @@ It reads the JSONL transcripts Claude Code writes to `~/.claude/projects/` and t
 
 Stack: Rust + Tauri 2 shell, axum + SQLite for the data layer, React 18 frontend bundled with esbuild. Single ~5–10 MB installer per OS. No Python, no Node runtime, no Chromium.
 
-100% local. No telemetry, no login, no account. Your data never leaves the machine; the only network calls read your own Anthropic rate-limit headers with your Claude Code login, and look for app updates.
+100% local. No telemetry, no login, no account. By default the only network calls read your own Anthropic rate-limit headers, with your Claude Code login, and look for app updates.
 
 Repo + Windows / macOS / Linux installers: https://github.com/Arylmera/Token-Dashboard
 
@@ -47,7 +47,7 @@ After a month of "wait, how did I spend that much?" I wrote a desktop app that p
 - which skills + subagents are eating your context
 - tips like "your cache hit rate dropped 40% on this project — here's why"
 
-Fully offline. Rust + Tauri, ~7 MB installer. Free, MIT licensed.
+Your transcripts are read locally, no telemetry. Rust + Tauri, ~7 MB installer. Free, MIT licensed.
 
 Windows / macOS / Linux builds: https://github.com/Arylmera/Token-Dashboard
 
@@ -62,7 +62,7 @@ Spent a month watching my Claude Code bill climb without knowing why.
 
 So I built Token Dashboard — a local desktop app that turns your `~/.claude/projects/` JSONL into cost analytics, tool heatmaps, and a tips engine.
 
-100% offline. ~7 MB. MIT.
+Reads your files locally, no telemetry. ~7 MB. MIT.
 
 🧵
 
