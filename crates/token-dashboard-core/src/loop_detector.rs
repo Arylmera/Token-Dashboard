@@ -4,7 +4,10 @@
 //! consecutive runs of the same `(tool_name, target)`. A run of length
 //! ≥ `min_run` is reported as a [`StuckRun`] — the strongest signal
 //! that a session got stuck retrying the same tool against the same
-//! target. Non-consecutive repeats (e.g. interleaved with other calls)
+//! target. Result rows between the calls are skipped; they only say which
+//! calls failed. A call without a target ends a run, as it cannot be compared.
+//! For the tools of [`target_is_partial`] only failed calls count: two edits
+//! of one file are usually two different edits. Non-consecutive repeats (e.g. interleaved with other calls)
 //! are intentionally not flagged on this pass: those usually mean an
 //! intentional retry with a fix in between.
 
@@ -13,6 +16,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use serde::Serialize;
+
+use crate::queries::FAILED_RESULTS;
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct StuckRun {
@@ -58,17 +63,23 @@ fn days_to_ymd(mut days: i64) -> (i64, i64, i64) {
     (y, m, d)
 }
 
+/// True when the stored target names the file or the agent, not the whole call.
+fn target_is_partial(tool: &str) -> bool {
+    matches!(tool, "Read" | "Edit" | "Write" | "Task" | "Skill")
+}
+
 /// Group consecutive identical `(tool_name, target)` rows per session
 /// within the trailing `days` window, returning every run whose length
 /// reaches `min_run`. Sorted by count desc.
 pub fn detect(conn: &Connection, min_run: u32, days: u32) -> rusqlite::Result<Vec<StuckRun>> {
     let cutoff = cutoff_iso(days);
-    let mut stmt = conn.prepare(
-        "SELECT session_id, tool_name, COALESCE(target, ''), is_error, timestamp \
+    let mut stmt = conn.prepare(&format!(
+        "SELECT session_id, tool_name, COALESCE(target, ''), \
+                MAX(is_error, COALESCE((session_id, use_id) IN {FAILED_RESULTS}, 0)), timestamp \
          FROM tool_calls INDEXED BY idx_tools_usage \
-         WHERE timestamp >= ?1 \
+         WHERE timestamp >= ?1 AND tool_name != '_tool_result' \
          ORDER BY session_id, timestamp, id",
-    )?;
+    ))?;
     let rows: Vec<(String, String, String, u32, String)> = stmt
         .query_map(rusqlite::params![cutoff], |r| {
             Ok((
@@ -91,6 +102,10 @@ pub fn detect(conn: &Connection, min_run: u32, days: u32) -> rusqlite::Result<Ve
         }
     }
     for (session_id, tool, target, is_error, ts) in rows {
+        if target.is_empty() || (is_error == 0 && target_is_partial(&tool)) {
+            flush(&mut out, cur.take(), min_run);
+            continue;
+        }
         let matches = cur.as_ref().is_some_and(|r| {
             r.session_id == session_id && r.tool_name == tool && r.target == target
         });
@@ -182,6 +197,54 @@ mod tests {
         seed(&c);
         let runs = detect(&c, 6, 100_000).unwrap();
         assert!(runs.is_empty());
+    }
+
+    /// (tool, target, failed) calls as the scanner stores them: each call is
+    /// followed by its result row, which holds the error.
+    fn scanned(c: &Connection, calls: &[(&str, Option<&str>, bool)]) {
+        for (i, (tool, target, failed)) in calls.iter().enumerate() {
+            for (name, target, err, half) in [
+                (*tool, *target, false, 0),
+                ("_tool_result", Some("id"), *failed, 5),
+            ] {
+                c.execute(
+                    "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, target, use_id, is_error, timestamp) \
+                     VALUES ('m','s','p',?,?,?,?,?)",
+                    rusqlite::params![name, target, format!("t{i}"), err, format!("2026-05-20T10:00:{i:02}.{half}00Z")],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn finds_a_failing_loop_between_result_rows() {
+        let (_f, c) = fresh();
+        scanned(&c, &[("Bash", Some("npm test"), true); 5]);
+        let runs = detect(&c, 3, 100_000).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].count, runs[0].errors), (5, 5));
+    }
+
+    #[test]
+    fn normal_work_is_not_a_loop() {
+        let (_f, c) = fresh();
+        let mut calls = vec![("mcp__x__y", None, true); 4];
+        // The path is not the whole call: these are different edits and pages.
+        calls.extend([("Edit", Some("a.rs"), false); 4]);
+        calls.extend([("Read", Some("b.rs"), false); 4]);
+        scanned(&c, &calls);
+        assert_eq!(detect(&c, 3, 100_000).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn failed_edits_of_one_file_are_a_loop() {
+        let (_f, c) = fresh();
+        let mut calls = vec![("Edit", Some("a.rs"), true); 3];
+        calls.push(("Edit", Some("a.rs"), false));
+        scanned(&c, &calls);
+        let runs = detect(&c, 3, 100_000).unwrap();
+        assert_eq!((runs.len(), runs[0].count), (1, 3));
     }
 
     #[test]
