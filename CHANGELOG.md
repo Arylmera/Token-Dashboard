@@ -52,6 +52,7 @@ human-curated highlights.
 - Links from the calendar, the cache report and the anomalies open their own
   session. When the session is not in the list, the page says so and no longer
   shows another one.
+- The activity map says local time, which is what it shows.
 
 ## [5.1.14] - 2026-12-25
 

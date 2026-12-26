@@ -567,7 +567,7 @@ export const Sessions = () => {
       <section className="a-card" style={{ marginBottom: 12 }}>
         <div className="a-card-head">
           <h2>Activity heatmap</h2>
-          <span className="a-card-meta">turns per hour · last 7 days · UTC</span>
+          <span className="a-card-meta">turns per hour · last 7 days · local time</span>
         </div>
         <div className="a-actmap-grid">
           <Heatmap />
