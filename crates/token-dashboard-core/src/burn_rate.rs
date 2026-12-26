@@ -259,6 +259,8 @@ fn subscription_days_remaining(
         .filter(|d| *d > 0.0);
 
     let days = match days_to_reset {
+        // Live: the limit holds until the reset, so there is no "cap reached".
+        Some(reset) if weekly.source == "server" && days_to_cap >= reset => return (None, None),
         Some(reset) => days_to_cap.min(reset),
         None => days_to_cap,
     };
@@ -627,5 +629,17 @@ mod tests {
         assert_eq!(br.cap_mode, CapMode::WeeklyTokens);
         let days = br.days_remaining.unwrap();
         assert!((days - 0.875).abs() < 0.01, "days={days}");
+
+        // At 20 % the limit holds until the reset: count down to that.
+        crate::queries::open_ro(f.path())
+            .unwrap()
+            .execute(
+                "UPDATE plan SET v = '0.2' WHERE k = 'limits_weekly_pct_server'",
+                [],
+            )
+            .unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyReset);
+        assert!((br.days_remaining.unwrap() - 3.5).abs() < 0.01);
     }
 }
