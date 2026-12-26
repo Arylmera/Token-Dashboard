@@ -155,11 +155,18 @@ fn seed_for(len: usize, age_ms: u64) -> Seed {
     }
 }
 
-// Async: the Live tab polls this every few seconds and it walks every project
-// folder, which would stall the main thread. `watch_sessions` stays sync so
-// that the last window to ask for the stream is the one that keeps it.
-#[tauri::command(async)]
-pub fn list_live_sessions() -> Result<Vec<SessionMeta>, String> {
+// The Live tab polls this every few seconds and it walks every project folder,
+// so it runs on the blocking pool: a sync command would stall the main thread.
+// `watch_sessions` stays sync so that the last window to ask for the stream is
+// the one that keeps it.
+#[tauri::command]
+pub async fn list_live_sessions() -> Result<Vec<SessionMeta>, String> {
+    tauri::async_runtime::spawn_blocking(live_sessions)
+        .await
+        .map_err(|e| format!("join: {e}"))?
+}
+
+fn live_sessions() -> Result<Vec<SessionMeta>, String> {
     let root = projects_root();
     let mut out = vec![];
     let projects = std::fs::read_dir(&root).map_err(|e| format!("read projects: {e}"))?;

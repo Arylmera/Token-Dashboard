@@ -61,9 +61,15 @@ export function removeSession(sid) {
   if (activeIdStore.get() === sid) activeIdStore.set(null);
 }
 
-export async function refreshMetas() {
-  const list = await listLiveSessions();
-  metasStore.set(new Map(list.map((m) => [m.id, m])));
+let refreshing = null;
+
+/** Polled: a call made while one is still running shares its answer, so a slow
+ *  walk can never overwrite a newer list. */
+export function refreshMetas() {
+  refreshing ??= listLiveSessions()
+    .then((list) => metasStore.set(new Map(list.map((m) => [m.id, m]))))
+    .finally(() => { refreshing = null; });
+  return refreshing;
 }
 
 /** Apply a burst of watch events as ONE commit per store. The watcher emits an
