@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::pricing::{cost_for, Pricing, Usage};
+use crate::pricing::{cost_for, newest_model, Pricing, Usage};
 use crate::queries::open_ro;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,7 +287,7 @@ fn right_size_tips<P: AsRef<Path>>(
         let entry = by_slug.entry(slug).or_default();
         entry.0 += n;
         entry.1 += cost(&model);
-        entry.2 += cost("claude-sonnet");
+        entry.2 += cost(newest_model("sonnet", pricing));
     }
     for (slug_o, (n, api_opus, api_sonnet)) in by_slug {
         if n < 10 {
@@ -713,11 +713,18 @@ mod tests {
         }
         let pricing = Pricing::embedded();
         let tips = right_size_tips(f.path(), "2026-12-02T00:00:00", &pricing).unwrap();
-        // 1M input tokens at $5 and 1M at $4, against 2M at the $3 of Sonnet.
+        // 1M input tokens at $5 and 1M at $4, against 2M at the $2 of the newest
+        // Sonnet.
         assert_eq!(tips.len(), 1);
         let cents = |k: &str| tips[0].extras[k].as_i64().unwrap();
-        assert_eq!((cents("count"), cents("savings")), (20, 301));
-        assert_eq!((cents("api_opus"), cents("api_sonnet")), (905, 603));
+        assert_eq!((cents("count"), cents("savings")), (20, 503));
+        assert_eq!((cents("api_opus"), cents("api_sonnet")), (905, 402));
+
+        // An edited price of that model counts.
+        let mut edited = pricing.clone();
+        edited.models.get_mut("claude-sonnet-5-6").unwrap().input = 1.0;
+        let tips = right_size_tips(f.path(), "2026-12-02T00:00:00", &edited).unwrap();
+        assert_eq!(tips[0].extras["api_sonnet"].as_i64().unwrap(), 202);
     }
 
     #[test]

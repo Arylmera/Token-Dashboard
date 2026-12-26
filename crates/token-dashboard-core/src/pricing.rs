@@ -99,6 +99,24 @@ impl Pricing {
     }
 }
 
+/// The newest listed model of a tier, by the numbers in its name. It stands for
+/// the tier in estimates that compare against no model in particular, so an
+/// edited price reaches them. A table without one gives the tier name itself.
+pub fn newest_model<'a>(tier: &'a str, pricing: &'a Pricing) -> &'a str {
+    let version = |name: &str| -> Vec<u32> {
+        strip_date_suffix(name)
+            .split('-')
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    pricing
+        .models
+        .keys()
+        .filter(|name| tier_from_name(name) == Some(tier))
+        .max_by_key(|name| (version(name), name.as_str()))
+        .map_or(tier, String::as_str)
+}
+
 /// Token usage for a single message or aggregation row.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Usage {
@@ -346,6 +364,19 @@ pub fn apply_overrides(pricing: &Pricing, overrides: &Overrides) -> Pricing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_model_goes_by_the_version() {
+        let mut p = Pricing::embedded();
+        assert_eq!(newest_model("sonnet", &p), "claude-sonnet-5-6");
+        let rates = p.models["claude-sonnet-5"].clone();
+        for name in ["claude-sonnet-5-10", "claude-3-7-sonnet-20250219"] {
+            p.models.insert(name.into(), rates.clone());
+        }
+        assert_eq!(newest_model("sonnet", &p), "claude-sonnet-5-10");
+        p.models.clear();
+        assert_eq!(newest_model("sonnet", &p), "sonnet");
+    }
 
     #[test]
     fn embedded_loads() {

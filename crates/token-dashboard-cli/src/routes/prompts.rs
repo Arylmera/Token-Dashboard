@@ -7,13 +7,14 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use token_dashboard_core::{
     cost_for,
+    pricing::{newest_model, Pricing},
     queries::{expensive_prompts, skill_breakdown, ExpensivePromptRow, SkillRow},
     Usage,
 };
 
 use crate::errors::{blocking, ApiError};
 use crate::state::{AppState, RangeQs};
-use crate::util::{clamp_limit, round6};
+use crate::util::clamp_limit;
 
 #[derive(Deserialize, Default)]
 pub(crate) struct PromptsQs {
@@ -97,6 +98,18 @@ pub(crate) struct EnrichedSkillRow {
     pub(crate) estimated: bool,
 }
 
+/// Price of loading a skill of `tokens`, at the rates of the newest Sonnet: the
+/// first load of a session writes the cache, the next ones read it.
+fn skill_cost(pricing: &Pricing, tokens: i64, row: &SkillRow) -> Option<f64> {
+    let first_loads = row.sessions.clamp(0, row.invocations);
+    let usage = Usage {
+        cache_create_5m_tokens: first_loads * tokens,
+        cache_read_tokens: (row.invocations - first_loads).max(0) * tokens,
+        ..Usage::default()
+    };
+    cost_for(newest_model("sonnet", pricing), &usage, pricing).usd
+}
+
 pub(crate) async fn skills(
     State(s): State<AppState>,
     Query(q): Query<RangeQs>,
@@ -115,15 +128,7 @@ pub(crate) async fn skills(
     let catalog = tokio::task::spawn_blocking(token_dashboard_core::skills_catalog::cached_catalog)
         .await
         .map_err(|e| ApiError::internal(format!("join: {e}")))?;
-    let sonnet = s.pricing.tier_fallback.get("sonnet").cloned().unwrap_or(
-        token_dashboard_core::pricing::TierRates {
-            input: 3.0,
-            output: 15.0,
-            cache_read: 0.30,
-            cache_create_5m: 3.75,
-            cache_create_1h: 6.0,
-        },
-    );
+    let pricing = s.prices().await?;
     let enriched: Vec<EnrichedSkillRow> = rows
         .into_iter()
         .map(|r| {
@@ -132,14 +137,7 @@ pub(crate) async fn skills(
             let (est_tokens, est_cost_usd, estimated) = match tokens_per_call {
                 Some(tpc) if tpc > 0 => {
                     let est = tpc * r.invocations.max(0);
-                    // Help text on the Skills tab: first load per session
-                    // is cache-write, subsequent loads are cache-read.
-                    let first_loads = r.sessions.clamp(0, r.invocations);
-                    let subsequent = (r.invocations - first_loads).max(0);
-                    let cost = (first_loads as f64 * tpc as f64 * sonnet.cache_create_5m
-                        + subsequent as f64 * tpc as f64 * sonnet.cache_read)
-                        / 1_000_000.0;
-                    (Some(est), Some(round6(cost)), true)
+                    (Some(est), skill_cost(&pricing, tpc, &r), true)
                 }
                 _ => (None, None, false),
             };
@@ -153,4 +151,25 @@ pub(crate) async fn skills(
         })
         .collect();
     Ok(Json(enriched))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_cost_follows_the_price_of_the_newest_sonnet() {
+        let row = SkillRow {
+            skill: "s".into(),
+            sessions: 1,
+            invocations: 3,
+            last_used: None,
+        };
+        let mut pricing = Pricing::embedded();
+        // One cache write at $2.50 and two reads at $0.10.
+        assert_eq!(skill_cost(&pricing, 1_000_000, &row), Some(2.7));
+        let newest = pricing.models.get_mut("claude-sonnet-5-6").unwrap();
+        newest.cache_create_5m = 5.0;
+        assert_eq!(skill_cost(&pricing, 1_000_000, &row), Some(5.2));
+    }
 }
