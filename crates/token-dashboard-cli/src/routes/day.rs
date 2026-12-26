@@ -139,6 +139,7 @@ pub(crate) async fn day(
         b.cost
             .partial_cmp(&a.cost)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.key.cmp(&b.key))
     });
 
     let mut proj_map: std::collections::HashMap<String, (f64, i64)> =
@@ -166,6 +167,7 @@ pub(crate) async fn day(
         b.cost
             .partial_cmp(&a.cost)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.key.cmp(&b.key))
     });
 
     let mut hourly: Vec<DayHourCost> = (0..24)
@@ -233,6 +235,7 @@ pub(crate) async fn day(
         b.cost
             .partial_cmp(&a.cost)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
     });
 
     // First prompt per session (earliest non-empty user prompt_text).

@@ -1345,3 +1345,42 @@ async fn uploads_over_two_megabytes_reach_the_database_routes_only() {
     let (status, _) = post_json(&fx.state, "/api/plan", &long).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn day_lists_equal_costs_in_one_order() {
+    let mut records = Vec::new();
+    for i in 0..12 {
+        let mut r = assistant(
+            &format!("a{i}"),
+            "2026-04-10T05:00:00Z",
+            "claude-opus-4-7",
+            50,
+        );
+        r["sessionId"] = json!(format!("s{i:02}"));
+        records.push(r);
+    }
+    let fx = setup_with_jsonl(&records);
+    let conn = rusqlite::Connection::open(fx.state.db_path.as_ref()).unwrap();
+    conn.execute(
+        "UPDATE messages SET project_slug = 'p' || session_id, model = 'm' || session_id",
+        [],
+    )
+    .unwrap();
+    let (_, day) = get_json(&fx.state, "/api/day?date=2026-04-10").await;
+    for (list, key) in [
+        ("sessions", "id"),
+        ("by_project", "key"),
+        ("by_model", "key"),
+    ] {
+        let got: Vec<&str> = day[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r[key].as_str().unwrap())
+            .collect();
+        let mut want = got.clone();
+        want.sort_unstable();
+        assert_eq!(got.len(), 12, "{list}");
+        assert_eq!(got, want, "{list}");
+    }
+}

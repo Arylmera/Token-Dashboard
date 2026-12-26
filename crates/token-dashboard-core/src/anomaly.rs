@@ -9,7 +9,7 @@
 //! pass. A project needs at least 5 sessions in the window to produce any
 //! anomaly — otherwise the sample is too small to trust.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rusqlite::{params, Connection};
@@ -32,7 +32,7 @@ const MIN_SESSIONS: usize = 5;
 
 /// Detect cost outliers across the last `days` days, flagging any session
 /// whose cost is more than `k` standard deviations above its project's
-/// rolling mean. Sorted by Z-score descending.
+/// rolling mean. Sorted by Z-score descending, then by session id.
 pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anomaly>> {
     let cutoff = cutoff_iso(conn, days)?;
     let pricing = Pricing::embedded();
@@ -48,7 +48,7 @@ pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anom
     )?;
 
     // (project, total_cost, first_seen)
-    let mut per_session: HashMap<String, (String, f64, String)> = HashMap::new();
+    let mut per_session: BTreeMap<String, (String, f64, String)> = BTreeMap::new();
     let rows = stmt.query_map(params![cutoff], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -86,7 +86,7 @@ pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anom
         }
     }
 
-    let mut by_proj: HashMap<String, Vec<(String, f64, String)>> = HashMap::new();
+    let mut by_proj: BTreeMap<String, Vec<(String, f64, String)>> = BTreeMap::new();
     for (sid, (project, cost, ts)) in per_session {
         by_proj.entry(project).or_default().push((sid, cost, ts));
     }
@@ -122,6 +122,7 @@ pub fn detect(conn: &Connection, days: u32, k: f64) -> rusqlite::Result<Vec<Anom
         b.z_score
             .partial_cmp(&a.z_score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.session_id.cmp(&b.session_id))
     });
     Ok(out)
 }
@@ -193,6 +194,24 @@ mod tests {
         assert_eq!(rows[0].session_id, "sX");
         assert_eq!(rows[0].project_slug, "A");
         assert!(rows[0].z_score > 3.0, "z={}", rows[0].z_score);
+    }
+
+    #[test]
+    fn equal_scores_come_in_session_order() {
+        let f = fresh_db();
+        let c = Connection::open(f.path()).unwrap();
+        for i in 0..60 {
+            insert(&c, &format!("u{i}"), &format!("s{i}"), "A", 1_000_000);
+        }
+        for i in 0..5 {
+            insert(&c, &format!("x{i}"), &format!("x{i}"), "A", 20_000_000);
+        }
+        let ids: Vec<String> = detect(&c, 30, 3.0)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.session_id)
+            .collect();
+        assert_eq!(ids, ["x0", "x1", "x2", "x3", "x4"]);
     }
 
     #[test]
