@@ -124,6 +124,14 @@ pub(crate) async fn run_scan_and_broadcast(
             "models": stats.models,
         }));
     }
+    // A task of its own: `/api/scan` drops this future when its client leaves,
+    // and a threshold stored as fired without its event would never alert.
+    let _ = tokio::spawn(after_scan(s, stats.clone())).await;
+    Ok(stats)
+}
+
+/// Budget alerts, then the limits refresh, after a scan that succeeded.
+async fn after_scan(s: AppState, stats: ScanStats) {
     // Best-effort budget-threshold check. Failure must not abort the scan path.
     // `check` persists the fired state internally so subsequent calls won't re-fire
     // already-crossed thresholds within the same month.
@@ -169,12 +177,7 @@ pub(crate) async fn run_scan_and_broadcast(
     // activity signal from the scan to refresh the rate-limit headers
     // — but throttle so a chatty session doesn't burn a Haiku token
     // per message. Runs detached; failures stay quiet (see helper).
-    let stats_for_hook = stats.clone();
-    let state_for_hook = s.clone();
-    tokio::spawn(async move {
-        maybe_activity_oauth_sync(state_for_hook, stats_for_hook).await;
-    });
-    Ok(stats)
+    tokio::spawn(maybe_activity_oauth_sync(s, stats));
 }
 
 /// Run one scan at startup, before anything can serve `/api/*`.
