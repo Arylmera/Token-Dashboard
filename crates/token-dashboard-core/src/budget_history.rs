@@ -60,7 +60,7 @@ pub fn history<P: AsRef<Path>>(db: P, months: u32) -> rusqlite::Result<Vec<Month
     let offset = format!("-{} months", months.max(1) as i64);
     let mut stmt = conn.prepare(
         // usage_hourly: same sums as messages, a fraction of the rows.
-        "SELECT substr(hour, 1, 7) AS month, NULLIF(model, '') AS m, \
+        "SELECT strftime('%Y-%m', first_ts) AS month, NULLIF(model, '') AS m, \
                 COALESCE(SUM(input_tokens), 0), \
                 COALESCE(SUM(output_tokens), 0), \
                 COALESCE(SUM(cache_read_tokens), 0), \
