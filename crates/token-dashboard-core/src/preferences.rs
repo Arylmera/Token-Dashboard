@@ -402,14 +402,6 @@ fn project_cap_key(slug: &str) -> String {
     format!("budget_project_{slug}_usd")
 }
 
-/// Read the configured monthly cap for `slug`, or `None` if unset / zero.
-pub fn get_project_budget<P: AsRef<Path>>(db: P, slug: &str) -> rusqlite::Result<Option<f64>> {
-    let key = project_cap_key(slug);
-    Ok(read_str(db, &key)?
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|f| *f > 0.0))
-}
-
 /// Persist a per-project cap. Pass `None` or `<= 0` to clear it.
 pub fn set_project_budget<P: AsRef<Path>>(
     db: P,

@@ -154,14 +154,6 @@ pub fn tokens_for(slug: &str, catalog: &HashMap<String, SkillEntry>) -> Option<i
     catalog.get(slug).map(|e| e.tokens)
 }
 
-/// Force-clear the cache. Tests use this between scans of different
-/// fixture roots; production code never needs it.
-pub fn clear_cache() {
-    if let Ok(mut g) = cache_cell().lock() {
-        *g = None;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
