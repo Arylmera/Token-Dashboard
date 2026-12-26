@@ -145,7 +145,8 @@ const buildPrompts = (prompts) => prompts.map((p) => ({
   model: shortModel(p.model),
   tokens: p.billable_tokens || 0,
   cost: p.estimated_cost_usd || 0,
-  preview: (p.prompt_text || "").slice(0, 240).replace(/\s+/g, " "),
+  // A synced prompt has a length, but its text stays on the other machine.
+  preview: (p.prompt_text || (p.prompt_chars ? "(text on the other machine)" : "")).slice(0, 240).replace(/\s+/g, " "),
 }));
 
 const buildSkills = (skills) => skills.map((s) => ({

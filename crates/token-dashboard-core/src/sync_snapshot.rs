@@ -14,7 +14,8 @@
 //!
 //! Privacy: snapshots do NOT include `prompt_text`. Users on shared
 //! machines can opt-in to richer payloads later; for now the wire format
-//! sticks to numerics + identifiers.
+//! sticks to numerics + identifiers. A merged prompt gets an empty text, so
+//! that it still counts as a typed prompt.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -168,8 +169,9 @@ pub fn merge<P: AsRef<Path>>(db: P, snap: &Snapshot) -> rusqlite::Result<MergeSt
              (uuid, session_id, project_slug, message_id, type, timestamp, model, \
               input_tokens, output_tokens, cache_read_tokens, \
               cache_create_5m_tokens, cache_create_1h_tokens, \
-              is_sidechain, agent_id, parent_uuid, prompt_chars, provider) \
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              is_sidechain, agent_id, parent_uuid, prompt_chars, provider, prompt_text) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, \
+                     IIF(?16 IS NULL, NULL, ''))",
         )?;
         for m in &snap.messages {
             // An answer is counted once: its last line wins, as in the scanner.
@@ -402,6 +404,31 @@ mod tests {
                 .unwrap();
             assert_eq!(got, (1, 50, 1, "b".into()));
         }
+    }
+
+    /// A snapshot leaves the text of the prompts out. They are prompts all the
+    /// same, in the turns and in the reports.
+    #[test]
+    fn prompts_of_another_machine_count_as_turns() {
+        let host = fresh();
+        let c = Connection::open(host.path()).unwrap();
+        c.execute_batch(
+            "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, \
+                                   prompt_text, prompt_chars, output_tokens) VALUES \
+             ('u', 's', 'p', 'user', '2026-05-22T10:00:00Z', 'hi', 900, 0), \
+             ('r', 's', 'p', 'user', '2026-05-22T10:00:02Z', NULL, NULL, 0), \
+             ('a', 's', 'p', 'assistant', '2026-05-22T10:00:01Z', NULL, NULL, 5)",
+        )
+        .unwrap();
+        let viewer = fresh();
+        merge(viewer.path(), &build(host.path(), None).unwrap()).unwrap();
+        let totals = crate::queries::overview_totals(viewer.path(), None, None, None).unwrap();
+        assert_eq!(totals.turns, 1);
+        let wasted = crate::verbosity::worst_at_path(viewer.path(), 200, 10).unwrap();
+        assert_eq!(wasted.len(), 1);
+        let prompts =
+            crate::queries::expensive_prompts(viewer.path(), 10, "tokens", None, None, None, None);
+        assert_eq!(prompts.unwrap().len(), 1);
     }
 
     /// Tool-calls dedup on the composite (message_uuid, tool_name,
