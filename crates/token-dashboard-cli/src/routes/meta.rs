@@ -39,10 +39,20 @@ mod tests {
         let source: String = include_str!("mod.rs")
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(|l| l.chars().filter(|c| !c.is_whitespace()))
             .collect();
+        // What follows mounts the static files.
+        operations(source.split(".with_state(").next().unwrap())
+    }
+
+    /// `source` has no whitespace, so a chain that rustfmt breaks over lines
+    /// reads like one that fits.
+    fn operations(source: &str) -> BTreeSet<String> {
+        for unseen in [".merge(", ".nest(", ".route_service(", ",any(", ",on("] {
+            assert!(!source.contains(unseen), "cannot read `{unseen}`");
+        }
         let mut out = BTreeSet::new();
         for call in source.split(".route(").skip(1) {
-            let call = call.split(".with_state(").next().unwrap();
             let path = call.split('"').nth(1).unwrap();
             let path: Vec<String> = path
                 .split('/')
@@ -51,16 +61,29 @@ mod tests {
                     None => seg.to_string(),
                 })
                 .collect();
-            for method in ["get", "post", "delete", "put", "patch"] {
-                let direct = call.contains(&format!(" {method}("));
-                let chained = call.contains(&format!(").{method}("));
-                let full = call.contains(&format!("routing::{method}("));
-                if direct || chained || full {
+            for method in ["get", "post", "delete", "put", "patch", "head", "options"] {
+                // `,get(`, `).post(` or `routing::delete(`, never `target(`.
+                if [",", ".", ":"]
+                    .iter()
+                    .any(|before| call.contains(&format!("{before}{method}(")))
+                {
                     out.insert(format!("{method} {}", path.join("/")));
                 }
             }
         }
         out
+    }
+
+    #[test]
+    fn operations_reads_every_method_of_a_chain() {
+        let source = r#".route("/api/x/:id",get(a).post(target).delete(c),).route("/y",axum::routing::put(d))"#;
+        let want = [
+            "delete /api/x/{id}",
+            "get /api/x/{id}",
+            "post /api/x/{id}",
+            "put /y",
+        ];
+        assert_eq!(operations(source), want.map(String::from).into());
     }
 
     #[test]
