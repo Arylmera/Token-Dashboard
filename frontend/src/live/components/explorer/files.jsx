@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { marked } from "marked";
-import { resolveWikilinks } from "../../lib/wikilinks.js";
+import { renderNote } from "../../lib/markdown.js";
 import { buildLinkMaps } from "../../lib/vaultLinks.js";
 import { vaultPathStore, initVaultPath } from "../../stores/vault-store.js";
 import { pendingNoteStore, clearPendingNote } from "../../stores/explorer-store.js";
@@ -63,7 +62,7 @@ export function Files() {
     setErr(""); setActiveRel(rel);
     try {
       const md = await invoke("read_vault_file", { path: joinPath(vaultPath, rel) });
-      setHtml(resolveWikilinks(await marked.parse(md), index));
+      setHtml(renderNote(md, index));
     } catch (e) { setErr(String(e)); }
   }, [vaultPath, index]);
 

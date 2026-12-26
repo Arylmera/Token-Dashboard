@@ -80,6 +80,9 @@ human-curated highlights.
 - Settings says that attached sources are stored but not read yet.
 - The folder chosen for Live > Explorer survives a restart, and a reset shows
   the default folder at once.
+- Notes in Live > Explorer show without active content: scripts, event
+  attributes and addresses that run code are left out. Other raw HTML in a
+  note shows as text.
 
 ## [5.1.14] - 2026-12-25
 
