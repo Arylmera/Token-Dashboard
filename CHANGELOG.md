@@ -91,6 +91,8 @@ human-curated highlights.
 - The budget alert card of the Overview shows again when a daily, weekly or
   monthly cap is spent, nearly spent, or will be at the present rate (API
   plan).
+- "Import DB" counts an answer once when two exports of the same machine hold
+  different lines of it.
 
 ## [5.1.14] - 2026-12-25
 

@@ -827,6 +827,64 @@ async fn import_db_merges_messages() {
     assert_eq!(n, 1);
 }
 
+/// Two exports of one machine, before and after the last line of an answer: the
+/// answer counts once with its last figures, in both orders of import.
+#[tokio::test]
+async fn import_db_counts_an_answer_once() {
+    let export = |rows: &str| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let p = tmp.path().join("export.db");
+        token_dashboard_core::init_db(&p).unwrap();
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(rows).unwrap();
+        c.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
+        drop(c);
+        std::fs::read(&p).unwrap()
+    };
+    const MSG: &str = "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, \
+                       model, message_id, output_tokens) VALUES ";
+    const TOOL: &str =
+        "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, \
+                        target, use_id, timestamp) VALUES ";
+    let first = export(&format!(
+        "{MSG} ('l1','s','p','assistant','2026-04-10T00:00:01Z','claude-opus-4-7','m',10), \
+               ('x','s','p','assistant','2026-04-10T00:00:09Z','claude-opus-4-7','other',1); \
+         {TOOL} ('l1','s','p','Read','a.rs','t1','2026-04-10T00:00:01Z')"
+    ));
+    let last = export(&format!(
+        "{MSG} ('l2','s','p','assistant','2026-04-10T00:00:02Z','claude-opus-4-7','m',50); \
+         {TOOL} ('l2','s','p','Read','a.rs','t1','2026-04-10T00:00:01Z'), \
+                ('l2','s','p','Bash','ls','t2','2026-04-10T00:00:02Z')"
+    ));
+    for order in [[&first, &last, &first], [&last, &first, &last]] {
+        let fx = setup_with_jsonl(&[]);
+        let mut added = Vec::new();
+        for blob in order {
+            let (status, body) = post_bytes(&fx.state, "/api/import.db", blob.clone(), &[]).await;
+            assert_eq!(status, StatusCode::OK);
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            added.push(v["messages_added"].as_i64().unwrap());
+        }
+        assert_eq!(added[2], 0, "a second import adds nothing: {added:?}");
+        let c = rusqlite::Connection::open(fx.state.db_path.as_ref()).unwrap();
+        let (n, tokens, tools, on_last): (i64, i64, i64, i64) = c
+            .query_row(
+                "SELECT COUNT(*), SUM(output_tokens), (SELECT COUNT(*) FROM tool_calls), \
+                        (SELECT COUNT(*) FROM tool_calls WHERE message_uuid = 'l2') FROM messages",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!((n, tokens, tools, on_last), (2, 51, 2, 2));
+        let hourly: i64 = c
+            .query_row("SELECT SUM(output_tokens) FROM usage_hourly", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(hourly, 51);
+    }
+}
+
 #[tokio::test]
 async fn import_db_rejects_non_sqlite() {
     let fx = setup_with_jsonl(&[]);

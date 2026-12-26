@@ -283,7 +283,7 @@ struct IngestSummary {
 /// top-level uuids. Only the final tally matches billing, so earlier lines must
 /// be replaced, not summed. Their tool calls are not repeated in the last line:
 /// they move to it.
-pub(crate) fn evict_prior_snapshots(
+pub fn evict_prior_snapshots(
     conn: &Connection,
     session_id: &str,
     message_id: &str,
