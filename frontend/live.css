@@ -7,6 +7,15 @@
    palette and their reduce-motion switches.
    ============================================================ */
 
+/* ===== Motion: opacity, colour and 6px of palette travel, nothing longer ===== */
+.dir-a-root {
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-row-hover: 100ms;
+  --dur-snap: 120ms;
+  --t-base: 200ms;
+  --t-slow: 450ms;
+}
+
 /* ===== Global elements ===== */
 ::selection { background: var(--selection); }
 
@@ -84,3 +93,12 @@
 [data-reduce-motion="1"] .cockpit-ring,
 [data-reduce-motion="1"] .cockpit-status-ring { animation: none !important; transition: none !important; }
 [data-reduce-motion="1"] .a-ambient::before { animation: none !important; }
+@media (prefers-reduced-motion: reduce) {
+  .pr-palette,
+  .pr-palette-panel,
+  .pr-palette-item,
+  .cockpit-node,
+  .cockpit-edge,
+  .cockpit-ring,
+  .cockpit-status-ring { animation: none !important; transition: none !important; }
+}
