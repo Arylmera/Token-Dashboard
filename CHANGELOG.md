@@ -61,6 +61,8 @@ human-curated highlights.
   shows a dash when no limit is known.
 - With live limits, the weekly forecast starts at the beginning of the week.
   It gave the reset date for every user.
+- A pull from another machine that answers with something unreadable, or that
+  cannot be stored, shows its error in Settings.
 
 ## [5.1.14] - 2026-12-25
 
