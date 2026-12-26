@@ -979,6 +979,7 @@ pub fn session_model_usage<P: AsRef<Path>>(
         return Ok(Vec::new());
     }
     let placeholders = vec!["?"; session_ids.len()].join(",");
+    // usage_hourly: same sums as messages, a fraction of the rows.
     let sql = format!(
         "SELECT session_id, model, \
                 COALESCE(SUM(input_tokens),0)           AS input_tokens, \
@@ -986,8 +987,8 @@ pub fn session_model_usage<P: AsRef<Path>>(
                 COALESCE(SUM(cache_read_tokens),0)      AS cache_read_tokens, \
                 COALESCE(SUM(cache_create_5m_tokens),0) AS cache_create_5m_tokens, \
                 COALESCE(SUM(cache_create_1h_tokens),0) AS cache_create_1h_tokens \
-         FROM messages \
-         WHERE session_id IN ({placeholders}) AND model IS NOT NULL \
+         FROM usage_hourly \
+         WHERE session_id IN ({placeholders}) AND model <> '' \
          GROUP BY session_id, model"
     );
     let c = open_ro(db)?;
