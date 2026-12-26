@@ -685,6 +685,13 @@ async fn budget_round_trip() {
     let (_, _) = post_json(&fx.state, "/api/budget", &json!({"daily": 0})).await;
     let (_, after) = get_json(&fx.state, "/api/budget").await;
     assert!(after["daily"].is_null());
+
+    // The settings card sends null for an emptied field; an absent field stays.
+    post_json(&fx.state, "/api/budget", &json!({"daily": 7.5})).await;
+    post_json(&fx.state, "/api/budget", &json!({"weekly": null})).await;
+    let (_, after) = get_json(&fx.state, "/api/budget").await;
+    assert!(after["weekly"].is_null(), "{after}");
+    assert_eq!(after["daily"].as_f64(), Some(7.5));
 }
 
 /// Insert a synthetic attached_sources row directly so toggle/delete

@@ -47,6 +47,8 @@ human-curated highlights.
 - Budget alerts are no longer lost or sent twice. Opening the page does not
   use up an alert, two scans that end together send it once, and an alert that
   nobody received is tried again after the next scan.
+- The budget fields in Settings show the saved amounts again, and emptying a
+  field removes its budget.
 
 ## [5.1.14] - 2026-12-25
 

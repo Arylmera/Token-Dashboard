@@ -9,6 +9,7 @@ use token_dashboard_core::preferences;
 
 use crate::errors::{blocking, blocking_unit, ApiError};
 use crate::state::AppState;
+use crate::util::deserialize_double_option;
 
 #[derive(Serialize)]
 pub(crate) struct BudgetResponse {
@@ -127,14 +128,15 @@ pub(crate) async fn budget_get(
     }))
 }
 
+/// Absent: unchanged. `null` or 0: no cap.
 #[derive(Deserialize, Default)]
 pub(crate) struct BudgetBody {
-    #[serde(default)]
-    pub(crate) daily: Option<f64>,
-    #[serde(default)]
-    pub(crate) weekly: Option<f64>,
-    #[serde(default)]
-    pub(crate) monthly: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub(crate) daily: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub(crate) weekly: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub(crate) monthly: Option<Option<f64>>,
 }
 
 pub(crate) async fn budget_post(
@@ -159,8 +161,8 @@ pub(crate) async fn budget_post(
             };
             // Only honour keys explicitly present in the body; matches python
             // by checking `in body`.
-            if v.is_some() {
-                let stored = preferences::set_budget(p, long, v)?;
+            if let Some(amount) = v {
+                let stored = preferences::set_budget(p, long, amount)?;
                 out.insert(
                     short.into(),
                     stored
