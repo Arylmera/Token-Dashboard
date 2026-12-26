@@ -110,6 +110,8 @@ mod tests {
         let proj = projects.join("C--work-sample");
         std::fs::create_dir_all(&proj).unwrap();
         token_dashboard_core::init_db(&db).unwrap();
+        // The default source would call Anthropic after the scan.
+        token_dashboard_core::preferences::set_limits_source(&db, "jsonl").unwrap();
 
         let state = AppState::new(
             db.clone(),

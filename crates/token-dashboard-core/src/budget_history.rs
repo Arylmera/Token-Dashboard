@@ -187,6 +187,25 @@ mod tests {
     }
 
     #[test]
+    fn an_offset_timestamp_counts_in_its_utc_month() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        let (cur, prev): (String, String) = conn
+            .query_row(
+                "SELECT strftime('%Y-%m', 'now'), \
+                        strftime('%Y-%m', 'now', 'start of month', '-1 day')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        insert_assistant(&conn, "a", &format!("{cur}-01T00:30:00+02:00"), 1_000);
+        drop(conn);
+        let rows = history(f.path(), 3).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].month, prev);
+    }
+
+    #[test]
     fn percent_and_threshold_use_current_budget() {
         let f = fresh_db();
         let conn = Connection::open(f.path()).unwrap();

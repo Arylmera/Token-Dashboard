@@ -259,4 +259,45 @@ mod tests {
         let _ = publish_scan_health(&s, Ok(ScanStats::default())).await;
         assert!(rx.try_recv().is_err(), "healthy scans stay quiet");
     }
+
+    /// `/api/scan` drops the scan future when its client leaves. The check
+    /// stores a threshold as fired, so its event must go out all the same.
+    #[tokio::test]
+    async fn a_dropped_scan_still_sends_its_budget_alert() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("t.db");
+        let projects = tmp.path().join("projects");
+        std::fs::create_dir_all(projects.join("p")).unwrap();
+        token_dashboard_core::init_db(&db).unwrap();
+        // The default source would call Anthropic after the scan.
+        token_dashboard_core::preferences::set_limits_source(&db, "jsonl").unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO plan (k, v) VALUES ('budget_monthly_usd', '0.01')",
+            [],
+        )
+        .unwrap();
+        let now: String = conn
+            .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let line = serde_json::json!({
+            "type": "assistant", "uuid": "a1", "sessionId": "s1", "timestamp": now,
+            "message": { "id": "m1", "model": "claude-opus-4-7", "content": [],
+                         "usage": { "input_tokens": 10, "output_tokens": 1_000_000 } }
+        });
+        std::fs::write(projects.join("p").join("s1.jsonl"), format!("{line}\n")).unwrap();
+
+        let s = AppState::new(db, Pricing::embedded(), projects);
+        let mut rx = s.events.subscribe();
+        let scan = tokio::spawn(run_scan_and_broadcast(s.clone(), None));
+        let wait = Duration::from_secs(10);
+        // Sent just before the check, and nothing awaits between the two.
+        let ev = tokio::time::timeout(wait, rx.recv()).await.unwrap();
+        assert_eq!(ev.unwrap()["type"], "scan_complete");
+        scan.abort();
+        let ev = tokio::time::timeout(wait, rx.recv()).await;
+        assert_eq!(ev.expect("alert sent").unwrap()["type"], "budget_alert");
+    }
 }
