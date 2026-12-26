@@ -227,7 +227,8 @@ export function Files() {
                       {backlinks.map((rel) => (
                         <span
                           key={rel}
-                          onClick={() => openNote(rel)}
+                          role="button"
+                          {...rowAction(() => openNote(rel))}
                           title={rel}
                           style={{
                             cursor: "pointer", padding: "3px 8px", borderRadius: "6px",

@@ -7,6 +7,7 @@ import {
   buildAggregates, buildDetail, buildNodeLive, collapseFinishedAgents, collapseByTitle, pruneArchived,
   CATEGORY_COLOR, IDLE_MS, toolCategory,
 } from "../lib/cockpitView.js";
+import { rowAction } from "../../row-action.js";
 
 const W = 1400, H = 980;
 const strategies = {
@@ -339,7 +340,7 @@ export function Cockpit() {
             </p>
             <div style={{ marginTop: 8, font: "400 11px var(--font-mono)", color: "var(--gull)" }}>
               scroll = zoom &middot; drag = pan &middot;{" "}
-              <a onClick={reset} style={{ color: "var(--accent)", cursor: "pointer" }}>reset view</a>
+              <a role="button" {...rowAction(reset)} style={{ color: "var(--accent)", cursor: "pointer" }}>reset view</a>
             </div>
           </div>
         )}
@@ -355,6 +356,7 @@ export function Cockpit() {
           style={{ position: "absolute", top: 12, right: 12, zIndex: 5, width: 320, maxHeight: "calc(100% - 110px)", overflowY: "auto", margin: 0 }}
         >
           <button
+            aria-label="close details"
             onClick={() => setSelected(null)}
             style={{ position: "absolute", top: 8, right: 10, background: "none", border: "none", color: "var(--gull)", cursor: "pointer", font: "400 18px var(--font-mono)", lineHeight: 1 }}
           >&times;</button>

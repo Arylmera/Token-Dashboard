@@ -193,7 +193,15 @@ const useFilteredSessions = (sessions, query, tagFilter) => useMemo(() => {
 const TagChips = ({ tags, onRemove }) => (
   <span className="a-tag-chips">
     {(tags || []).map((t) => (
-      <span key={t} className="a-tag-chip" onClick={(e) => { e.stopPropagation(); onRemove && onRemove(t); }} title="click to remove">
+      <span
+        key={t}
+        className="a-tag-chip"
+        role="button"
+        aria-label={`remove tag ${t}`}
+        {...rowAction(() => onRemove && onRemove(t))}
+        onClick={(e) => { e.stopPropagation(); onRemove && onRemove(t); }}
+        title="click to remove"
+      >
         {t}
       </span>
     ))}
