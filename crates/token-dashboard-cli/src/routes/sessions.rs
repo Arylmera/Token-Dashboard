@@ -32,6 +32,9 @@ pub(crate) async fn session(
 pub(crate) struct SessionsQs {
     #[serde(default)]
     pub(crate) limit: Option<i64>,
+    /// `cost` ranks by spend; anything else keeps the latest first.
+    #[serde(default)]
+    pub(crate) order: Option<String>,
     #[serde(default)]
     pub(crate) since: Option<String>,
     #[serde(default)]
@@ -93,41 +96,40 @@ pub(crate) async fn sessions(
 ) -> Result<Json<Vec<SessionsResponse>>, ApiError> {
     let path = s.db_path.clone();
     let limit = clamp_limit(q.limit.unwrap_or(20), 20);
-    let since = q.since;
-    let until = q.until;
-    let tag = q.tag;
-    let provider = q.provider;
+    let by_cost = q.order.as_deref() == Some("cost");
+    let pricing = s.pricing.clone();
     let path_for_query = path.clone();
-    let since_q = since.clone();
-    let until_q = until.clone();
-    let tag_q = tag.clone();
-    let provider_q = provider.clone();
-    let rows: Vec<SessionRow> = blocking(move || {
-        recent_sessions(
-            path_for_query.as_ref(),
-            limit,
-            since_q.as_deref(),
-            until_q.as_deref(),
-            tag_q.as_deref(),
-            provider_q.as_deref(),
-        )
+    let (rows, mut rollups) = blocking(move || {
+        let db = path_for_query.as_ref();
+        // Costs come from the price table, not from SQL: rank every session of
+        // the window first, then cut.
+        let mut rows: Vec<SessionRow> = recent_sessions(
+            db,
+            if by_cost { -1 } else { limit },
+            q.since.as_deref(),
+            q.until.as_deref(),
+            q.tag.as_deref(),
+            q.provider.as_deref(),
+        )?;
+        let ids: Vec<&str> = rows.iter().map(|r| r.session_id.as_str()).collect();
+        let mut usage = Vec::new();
+        // SQLite allows about 32,000 parameters in one statement.
+        for chunk in ids.chunks(10_000) {
+            usage.extend(session_model_usage(db, chunk)?);
+        }
+        let rollups = roll_up_sessions(&usage, &pricing);
+        if by_cost {
+            let cost = |r: &SessionRow| rollups.get(&r.session_id).map_or(0.0, |u| u.cost_usd);
+            // Stable: sessions of equal cost stay in recent-first order.
+            rows.sort_by(|a, b| cost(b).total_cmp(&cost(a)));
+            rows.truncate(limit as usize);
+        }
+        Ok::<_, rusqlite::Error>((rows, rollups))
     })
     .await?
     .0;
 
     let ids: Vec<String> = rows.iter().map(|r| r.session_id.clone()).collect();
-
-    let pricing = s.pricing.clone();
-    let path_for_usage = path.clone();
-    let ids_for_usage = ids.clone();
-    let usage = blocking(move || {
-        let refs: Vec<&str> = ids_for_usage.iter().map(String::as_str).collect();
-        session_model_usage(path_for_usage.as_ref(), &refs)
-    })
-    .await?
-    .0;
-
-    let mut rollups = roll_up_sessions(&usage, &pricing);
 
     // Tags lookup.
     let path_for_tags = path.clone();

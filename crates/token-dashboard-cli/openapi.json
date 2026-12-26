@@ -451,9 +451,10 @@
     "/api/sessions": {
       "get": {
         "tags": ["read"],
-        "summary": "Recent sessions with cost / model / tags",
+        "summary": "Sessions with cost / model / tags, latest first or most expensive first",
         "parameters": [
           { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } },
+          { "name": "order", "in": "query", "description": "`cost` ranks by spend; the default is the latest activity first", "schema": { "type": "string", "enum": ["cost"] } },
           { "$ref": "#/components/parameters/Since" },
           { "$ref": "#/components/parameters/Until" },
           { "name": "tag", "in": "query", "schema": { "type": "string" } },

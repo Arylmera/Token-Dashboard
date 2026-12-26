@@ -1291,3 +1291,33 @@ async fn report_routes_keep_their_shape() {
         assert!(body.is_array(), "{path} is no longer a list: {body}");
     }
 }
+
+#[tokio::test]
+async fn sessions_order_by_cost_ranks_before_the_limit() {
+    let mut records = Vec::new();
+    // The most expensive session is the oldest one.
+    for (i, output) in [90_000, 10, 50_000, 10, 20].into_iter().enumerate() {
+        let mut r = assistant(
+            &format!("a{i}"),
+            &format!("2026-04-1{i}T00:00:00Z"),
+            "claude-opus-4-7",
+            output,
+        );
+        r["sessionId"] = json!(format!("s{i}"));
+        records.push(r);
+    }
+    let fx = setup_with_jsonl(&records);
+    let ids = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["session_id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (status, top) = get_json(&fx.state, "/api/sessions?order=cost&limit=4").await;
+    assert_eq!(status, StatusCode::OK);
+    // Equal costs keep the recent one first.
+    assert_eq!(ids(&top), ["s0", "s2", "s4", "s3"]);
+    let (_, recent) = get_json(&fx.state, "/api/sessions?limit=2").await;
+    assert_eq!(ids(&recent), ["s4", "s3"]);
+}

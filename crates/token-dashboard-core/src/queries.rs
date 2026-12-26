@@ -881,7 +881,7 @@ pub struct SessionRow {
     pub tokens: i64,
 }
 
-/// Recent sessions ordered by latest activity.
+/// Recent sessions ordered by latest activity. A negative `limit` returns all.
 ///
 /// Mirrors python `recent_sessions(order_by="recent")`. Cost, tags, and
 /// `first_prompt` are filled in by the caller (the cli endpoint) using
