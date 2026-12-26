@@ -348,3 +348,18 @@ test("RELOAD_KEYS refetches only the entries it names", async () => {
   assert.deepEqual(calls, ["/api/tips"]);
   assert.deepEqual(data().tips, []);
 });
+
+test("a pull from another machine refreshes the page when it stored rows", async () => {
+  const { api, sources, calls, data } = await boot();
+  const pulled = async (payload) => {
+    calls.length = 0;
+    sources[0].emit("remote_sync_complete", payload);
+    await settle();
+  };
+  await pulled({ messages_inserted: 0, tool_calls_inserted: 0, errors: 1 });
+  assert.deepEqual(calls, [], "a failed pull changes nothing on the page");
+  api["/api/tools"] = [{ tool_name: "Grep", calls: 8 }];
+  await pulled({ messages_inserted: 0, tool_calls_inserted: 8, errors: 1 });
+  assert.deepEqual(data().tools.map((t) => t.name), ["Grep"]);
+  assert.ok(calls.some((u) => u.startsWith("/api/overview")));
+});

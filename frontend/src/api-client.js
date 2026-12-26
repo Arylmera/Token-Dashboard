@@ -334,6 +334,13 @@ function _onPayload(payload) {
       // hourlyRaw set, which would otherwise never refresh after init.
       loadDelta(payload).catch((e) => console.warn("loadDelta scan", e));
       break;
+    case "remote_sync_complete":
+      // Rows from another machine can be of any date, and the event lists
+      // none: read everything again. A pull that only failed stored nothing.
+      if (payload.messages_inserted || payload.tool_calls_inserted) {
+        loadAll().catch((e) => console.warn("loadAll remote sync", e));
+      }
+      break;
     case "scan_error":
       // `message: null` means scanning recovered. Kept out of the fetch
       // registry — it's server state pushed to us, not an endpoint.
