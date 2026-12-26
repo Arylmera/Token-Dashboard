@@ -41,3 +41,15 @@ test("fileTree flattenVisible: only shows open folder contents", () => {
   const open = flattenVisible(tree, new Set(["src"]));
   assert.equal(open.length, 4); // src, a.ts, b.ts, docs
 });
+
+test("fileTree buildTree: sorts files by size or date, largest and newest first", () => {
+  const files = [
+    { rel: "a.md", size: 1, modified: 20 },
+    { rel: "b.md", size: 3, modified: 10 },
+    { rel: "c.md", size: 2, modified: 30 },
+  ];
+  const names = (sort) => buildTree(files, sort).files.map((x) => x.name);
+  assert.deepEqual(names("size"), ["b.md", "c.md", "a.md"]);
+  assert.deepEqual(names("modified"), ["c.md", "a.md", "b.md"]);
+  assert.deepEqual(names("name"), ["a.md", "b.md", "c.md"]);
+});

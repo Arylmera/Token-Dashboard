@@ -95,7 +95,7 @@ export function Files() {
   }, [files, q]);
 
   // When searching, force-expand every folder so matches are visible.
-  const tree = useMemo(() => buildTree(filtered), [filtered]);
+  const tree = useMemo(() => buildTree(filtered, sort), [filtered, sort]);
   const rows = useMemo(() => {
     if (q) {
       const allFolders = new Set();

@@ -54,6 +54,8 @@ human-curated highlights.
   shows another one.
 - The activity map says local time, which is what it shows.
 - The Tags page refreshes with the rest of the dashboard.
+- The size and date buttons in Live > Explorer > Files sort the files, and
+  each file shows its size.
 
 ## [5.1.14] - 2026-12-25
 
