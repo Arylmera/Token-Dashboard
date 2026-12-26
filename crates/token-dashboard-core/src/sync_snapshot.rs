@@ -424,6 +424,9 @@ mod tests {
         merge(viewer.path(), &build(host.path(), None).unwrap()).unwrap();
         let totals = crate::queries::overview_totals(viewer.path(), None, None, None).unwrap();
         assert_eq!(totals.turns, 1);
+        let day = crate::day::day_totals(viewer.path(), "2026-05-22").unwrap();
+        let sessions = crate::day::day_session_turns(viewer.path(), "2026-05-22").unwrap();
+        assert_eq!((day.turns, sessions[0].turns), (1, 1));
         let wasted = crate::verbosity::worst_at_path(viewer.path(), 200, 10).unwrap();
         assert_eq!(wasted.len(), 1);
         let prompts =

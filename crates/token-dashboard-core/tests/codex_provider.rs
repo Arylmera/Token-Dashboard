@@ -7,6 +7,7 @@ use std::fs;
 use tempfile::TempDir;
 use token_dashboard_core::init_db;
 use token_dashboard_core::providers::{codex::Codex, Provider, ScanOpts};
+use token_dashboard_core::queries;
 
 fn write_rollout(dir: &std::path::Path) {
     let day = dir.join("2026").join("05").join("12");
@@ -79,6 +80,23 @@ fn codex_provider_ingests_rollout_with_usage_and_tools() {
         .unwrap();
     assert_eq!(call_target, "ls -la");
     assert_eq!(result_is_error, 0);
+
+    // One Claude prompt beside the Codex one: the filter keeps them apart.
+    c.execute_batch(
+        "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, prompt_text, output_tokens) VALUES \
+         ('u', 'other', 'p', 'user', '2026-05-22T10:00:00Z', 'hi', 0), \
+         ('v', 'other', 'p', 'user', '2026-05-22T10:01:00Z', 'go on', 0), \
+         ('a', 'other', 'p', 'assistant', '2026-05-22T10:00:01Z', NULL, 5)",
+    )
+    .unwrap();
+    let turns = |provider| {
+        let map = queries::activity_heatmap(&db_path, 100_000, provider).unwrap();
+        let totals = queries::overview_totals(&db_path, None, None, provider).unwrap();
+        (totals.turns, map.iter().map(|cell| cell.turns).sum::<i64>())
+    };
+    assert_eq!(turns(None), (3, 3));
+    assert_eq!(turns(Some("codex")), (1, 1));
+    assert_eq!(turns(Some("claude")), (2, 2));
 }
 
 /// Smoke check against the developer's real `~/.codex/sessions/` tree.

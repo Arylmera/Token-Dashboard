@@ -24,6 +24,18 @@ use serde::{Deserialize, Serialize};
 const TYPED_PROMPTS: &str = "messages INDEXED BY idx_messages_prompts \
      WHERE type='user' AND prompt_text IS NOT NULL AND is_sidechain = 0";
 
+/// Provider filter for [`TYPED_PROMPTS`]. Its index has no provider column, and
+/// a session has one provider: ask the rollup instead of the wide rows.
+fn prompts_provider_clause(filter: Option<&str>) -> (String, Vec<String>) {
+    let (clause, args) = provider_clause(filter);
+    if clause.is_empty() {
+        return (clause, args);
+    }
+    let sql =
+        format!(" AND session_id IN (SELECT session_id FROM usage_hourly WHERE 1=1 {clause})");
+    (sql, args)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OverviewTotals {
     pub sessions: i64,
@@ -246,8 +258,9 @@ pub fn overview_totals<P: AsRef<Path>>(
     let (prov, prov_args) = provider_clause(provider);
     args.extend(prov_args.iter().cloned());
     let c = open_ro(db)?;
+    let (of_provider, _) = prompts_provider_clause(provider);
     let turns: i64 = c.query_row(
-        &format!("SELECT COUNT(*) FROM {TYPED_PROMPTS} {rng}{prov}"),
+        &format!("SELECT COUNT(*) FROM {TYPED_PROMPTS} {rng}{of_provider}"),
         rusqlite::params_from_iter(args.iter()),
         |r| r.get(0),
     )?;
@@ -613,7 +626,7 @@ pub fn activity_heatmap<P: AsRef<Path>>(
 ) -> rusqlite::Result<Vec<HeatmapCell>> {
     let c = open_ro(db)?;
     let cutoff = format!("-{} days", days.max(1));
-    let (prov, prov_args) = provider_clause(provider);
+    let (prov, prov_args) = prompts_provider_clause(provider);
     let sql = format!(
         "SELECT CAST(strftime('%w', timestamp, 'localtime') AS INTEGER) AS dow, \
                 CAST(strftime('%H', timestamp, 'localtime') AS INTEGER) AS hour, \
