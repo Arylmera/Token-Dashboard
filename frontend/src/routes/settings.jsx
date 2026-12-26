@@ -22,6 +22,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
   const [plan, setPlan] = useState((D.plan && D.plan.plan) || "api");
   const [saving, setSaving] = useState(false);
   const [limitsEnabled, setLimitsEnabled] = useState(false);
+  const [limitsSource, setLimitsSource] = useState("jsonl");
   const [limitsSaving, setLimitsSaving] = useState(false);
   const [limitsLoaded, setLimitsLoaded] = useState(false);
   const [level, setLevel] = useState(1);
@@ -37,6 +38,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
       .then((d) => {
         if (cancelled || !d) return;
         if (typeof d.limits_enabled === "boolean") setLimitsEnabled(d.limits_enabled);
+        if (d.limits_source) setLimitsSource(d.limits_source);
         if (d.power_level != null) setLevel(clampLevel(d.power_level));
         if (typeof d.multi_provider_enabled === "boolean") setMultiProviderEnabled(d.multi_provider_enabled);
       })
@@ -77,18 +79,20 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
     setMultiProviderSaving(false);
   };
   const onToggleLimits = async (next) => {
+    const source = next ? "oauth" : "jsonl";
     setLimitsEnabled(next);
+    setLimitsSource(source);
     setLimitsSaving(true);
     try {
-      // Enabling implicitly selects the OAuth source — it's the only
-      // path the UI exposes now. Persist both keys in one POST so the
-      // backend's compute_limits dispatch sees a consistent state.
+      // The switch is the user's consent to call Anthropic, so it always
+      // sets the source too. Both keys go in one POST: the backend never
+      // sees one without the other.
       await fetch("/api/preferences", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           limits_enabled: next,
-          ...(next ? { limits_source: "oauth" } : {}),
+          limits_source: source,
         }),
       });
       if (window.RELOAD_STATIC) window.RELOAD_STATIC();
@@ -130,7 +134,7 @@ export const Settings = ({ themeIdx, onPickTheme }) => {
         <PlanCard plan={plan} saving={saving} onPick={onPick} />
         {plan === "api" && <BudgetCard />}
         <LimitsCard
-          enabled={limitsEnabled}
+          enabled={limitsEnabled && limitsSource === "oauth"}
           onChange={onToggleLimits}
           loaded={limitsLoaded}
           saving={limitsSaving}

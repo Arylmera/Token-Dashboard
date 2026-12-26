@@ -3,7 +3,7 @@
   "info": {
     "title": "Token Dashboard API",
     "version": "4.0.0",
-    "description": "Local HTTP API for the Token Dashboard. Reads `~/.claude/projects/` JSONL transcripts into SQLite, exposes per-prompt cost analytics, tool/file heatmaps, subagent attribution, cache analytics, project comparisons, and a rule-based tips engine. Everything runs locally; no auth, no telemetry. Outbound calls: the rate-limit probe to api.anthropic.com (`POST /api/limits/sync_oauth`, also run at startup and after scans while `limits_source` is `oauth`, the default), the refresh of an expired Claude Code login at platform.claude.com, and pulls from the remote sources you add.",
+    "description": "Local HTTP API for the Token Dashboard. Reads `~/.claude/projects/` JSONL transcripts into SQLite, exposes per-prompt cost analytics, tool/file heatmaps, subagent attribution, cache analytics, project comparisons, and a rule-based tips engine. Everything runs locally; no auth, no telemetry. Outbound calls: the rate-limit probe to api.anthropic.com (`POST /api/limits/sync_oauth`, also run at startup and after scans once `limits_enabled` is true and `limits_source` is `oauth`; both are off by default), the refresh of an expired Claude Code login at platform.claude.com, and pulls from the remote sources you add.",
     "license": { "name": "MIT" }
   },
   "servers": [

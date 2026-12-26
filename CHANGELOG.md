@@ -10,6 +10,12 @@ human-curated highlights.
 
 ## [Unreleased]
 
+### Changed
+- Live rate limits are now opt-in: the app no longer calls Anthropic until you
+  turn on **Live limits** in Settings, and turning it off stops the calls. If you
+  had turned it on, it stays on. Otherwise limits are estimated from local
+  transcripts.
+
 ## [5.1.14] - 2026-12-25
 
 ### Added

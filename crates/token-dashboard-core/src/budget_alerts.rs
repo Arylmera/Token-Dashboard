@@ -488,6 +488,7 @@ mod tests {
         let f = fresh_db();
         let conn = Connection::open(f.path()).unwrap();
         set_plan(&conn, "max");
+        crate::preferences::set_limits_source(f.path(), "oauth").unwrap();
         set_server_util(&conn, "limits_weekly_pct_server", 0.85);
         set_server_util(&conn, "limits_5h_pct_server", 0.55);
         conn.execute(
@@ -552,6 +553,7 @@ mod tests {
         let f = fresh_db();
         let conn = Connection::open(f.path()).unwrap();
         set_plan(&conn, "max");
+        crate::preferences::set_limits_source(f.path(), "oauth").unwrap();
         set_server_util(&conn, "limits_weekly_pct_server", 0.85);
         conn.execute(
             "INSERT OR REPLACE INTO plan (k, v) VALUES ('limits_weekly_reset_at', '2099-01-01T00:00:00Z')",

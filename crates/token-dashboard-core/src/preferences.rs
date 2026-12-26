@@ -60,14 +60,13 @@ pub const LIMIT_RESET_KEYS: &[&str] = &["limits_five_hour_reset_at", "limits_wee
 pub const LIMIT_CAP_KEYS: &[&str] = &["limits_5h_cap_override", "limits_weekly_cap_override"];
 
 /// Which source feeds the Overview "Plan limits remaining" card.
-/// `oauth` (default): read server-reported utilization headers via
-/// `sync_limits_oauth` and surface them verbatim. `jsonl`: legacy
-/// path — sum local transcript tokens against a configured cap. The
-/// UI no longer exposes the legacy path, but the dispatch in
-/// `compute_limits` stays so the JSONL data path keeps working as a
-/// fallback for users who haven't synced yet (returns idle/empty).
+/// `jsonl` (default): sum local transcript tokens against the plan's cap,
+/// no network. `oauth`: surface the utilization that Anthropic reports,
+/// read with the user's Claude Code login. That is an outbound call, so
+/// only the user selects it: the "Live limits" switch in Settings stores
+/// `oauth` when turned on and `jsonl` when turned off.
 pub const LIMITS_SOURCES: &[&str] = &["jsonl", "oauth"];
-pub const DEFAULT_LIMITS_SOURCE: &str = "oauth";
+pub const DEFAULT_LIMITS_SOURCE: &str = "jsonl";
 
 fn open<P: AsRef<Path>>(db: P) -> rusqlite::Result<Connection> {
     let c = Connection::open(db.as_ref())?;

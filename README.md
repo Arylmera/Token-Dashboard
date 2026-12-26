@@ -117,14 +117,12 @@ the tips engine run against local files only, and nothing you typed is
 sent anywhere unless you turn on one of the last two items here. The
 app uses the network for:
 
-- **Rate limits.** With the default limits source (`oauth`), it uses your
-  local Claude Code login to make a tiny Anthropic Messages API call and
-  read the rate-limit headers. This runs at startup, after scans that
-  found new messages, and from the **Sync now** button. An expired
-  login is refreshed first. The limits switch in Settings hides the
-  panel but does not stop these calls; setting the `limits_source`
-  preference to `jsonl` does (`POST /api/preferences`), until the
-  switch is turned on again.
+- **Rate limits.** Off by default. If you turn on **Live limits** in
+  Settings, the app uses your local Claude Code login to make a tiny
+  Anthropic Messages API call and read the rate-limit headers. This runs
+  at startup, after scans that found new messages, and from the **Sync
+  now** button. An expired login is refreshed first. Turning the switch
+  off stops these calls.
 - **Updates.** The desktop app asks GitHub for new releases.
 - **Other machines.** Off by default. If you add a remote source, the
   app pulls usage data from it. If you share this machine, anyone on
