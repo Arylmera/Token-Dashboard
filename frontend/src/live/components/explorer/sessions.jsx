@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { vaultPathStore } from "../../stores/vault-store.js";
+import { initVaultPath, vaultPathStore } from "../../stores/vault-store.js";
 import { useStore } from "../../stores/use-store.js";
 import { groupByLocation, relativeTime } from "../../lib/sessionGroup.js";
 import { rowAction } from "../../../row-action.js";
@@ -18,6 +18,8 @@ export function Sessions() {
   const [listErr, setListErr] = useState("");
   const [activeIdSel, setActiveIdSel] = useState("");
   const [openSet, setOpenSet] = useState(new Set());
+
+  React.useEffect(() => { initVaultPath(); }, []);
 
   // Load sessions on mount
   React.useEffect(() => {

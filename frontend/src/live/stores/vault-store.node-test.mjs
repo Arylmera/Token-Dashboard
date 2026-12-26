@@ -40,3 +40,20 @@ test("vaultStore: setVaultPath with empty string clears", () => {
   assert.equal(vaultPathStore.get(), "");
   assert.equal(localStorage.getItem(KEY), "");
 });
+
+test("vaultStore: loading the module looks nothing up; views ask when they mount", async () => {
+  const calls = [];
+  localStorage.clear();
+  globalThis.window = { __TAURI_INTERNALS__: { invoke: async (cmd) => { calls.push(cmd); return [{ projectDir: "/home/me/.claude/projects/x" }]; } } };
+  try {
+    const fresh = await import("./vault-store.js?fresh");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(calls, []);
+    await fresh.initVaultPath();
+    await fresh.initVaultPath();
+    assert.deepEqual(calls, ["list_all_sessions"]);
+    assert.equal(fresh.vaultPathStore.get(), "/home/me/.claude/projects");
+  } finally {
+    delete globalThis.window;
+  }
+});

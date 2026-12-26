@@ -40,7 +40,9 @@ let initPromise = null;
 /**
  * Seed vaultPathStore with the Claude transcripts dir when no path is saved.
  * Idempotent: a saved localStorage value or an earlier successful resolve
- * short-circuits. Safe to call on module load and again from components.
+ * short-circuits. Called by each view that shows the vault when it mounts, not
+ * on module load: every window imports this file, and the lookup lists every
+ * session on disk.
  */
 export function initVaultPath() {
   if (vaultPathStore.get()) return Promise.resolve(vaultPathStore.get());
@@ -70,7 +72,3 @@ export function initVaultPath() {
 
   return initPromise;
 }
-
-// Kick off resolution as soon as the module loads so the Explorer panes have a
-// vault by the time they mount. Components also call initVaultPath() defensively.
-initVaultPath();

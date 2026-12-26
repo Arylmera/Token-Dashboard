@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { vaultPathStore, setVaultPath, initVaultPath } from "../../live/stores/vault-store.js";
 import { useStore } from "../../live/stores/use-store.js";
 
@@ -9,6 +9,7 @@ const isTauri =
 export const LiveVaultCard = () => {
   const vaultPath = useStore(vaultPathStore);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { initVaultPath(); }, []);
 
   const onChoose = async () => {
     if (!isTauri || busy) return;
