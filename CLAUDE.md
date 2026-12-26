@@ -93,7 +93,7 @@ Env vars (Tauri shell uses sensible defaults; the headless cli respects `PORT` +
 | `TOKEN_DASHBOARD_PRICING`    | (embedded copy of `pricing.json`)    |
 | `TOKEN_DASHBOARD_STATIC`     | (auto-detected, points at `frontend/`) |
 | `TOKEN_DASHBOARD_SYNC_TOKEN` | (unset; a token that lets other machines pull `/api/sync/snapshot`) |
-| `TOKEN_DASHBOARD_HOST_ID`    | (host name; how this machine signs its snapshot) |
+| `TOKEN_DASHBOARD_HOST_ID`    | `host` (the name this machine signs its snapshot with) |
 
 ## Verifying changes
 
