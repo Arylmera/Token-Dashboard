@@ -36,6 +36,7 @@ human-curated highlights.
   to 63 % per project.
 - The share of each project divides by the cost of the same period, not by the
   all-time cost.
+- The Token sink names the selected period instead of "all-time".
 
 ## [5.1.14] - 2026-12-25
 
