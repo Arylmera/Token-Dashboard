@@ -67,13 +67,14 @@ pub struct DaySessionTurns {
     pub turns: i64,
 }
 
+/// A prompt pulled from another machine has a length and no text.
 pub fn day_totals<P: AsRef<Path>>(db: P, date: &str) -> rusqlite::Result<DayTotals> {
     let conn = open_ro(db)?;
     conn.query_row(
         "SELECT \
             COALESCE(SUM(CASE WHEN type = 'user' \
                           AND is_sidechain = 0 \
-                          AND TRIM(COALESCE(prompt_text, '')) != '' THEN 1 ELSE 0 END), 0) AS turns, \
+                          AND (TRIM(prompt_text) != '' OR (prompt_text = '' AND prompt_chars > 0)) THEN 1 ELSE 0 END), 0) AS turns, \
             COUNT(DISTINCT session_id) AS sessions \
          FROM messages \
          WHERE substr(timestamp, 1, 10) = ?1",
@@ -211,7 +212,7 @@ pub fn day_session_turns<P: AsRef<Path>>(
         "SELECT session_id, COUNT(*) AS turns \
          FROM messages \
          WHERE type = 'user' AND is_sidechain = 0 \
-           AND TRIM(COALESCE(prompt_text, '')) != '' \
+           AND (TRIM(prompt_text) != '' OR (prompt_text = '' AND prompt_chars > 0)) \
            AND substr(timestamp, 1, 10) = ?1 \
          GROUP BY session_id",
     )?;

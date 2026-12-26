@@ -60,14 +60,13 @@ pub const LIMIT_RESET_KEYS: &[&str] = &["limits_five_hour_reset_at", "limits_wee
 pub const LIMIT_CAP_KEYS: &[&str] = &["limits_5h_cap_override", "limits_weekly_cap_override"];
 
 /// Which source feeds the Overview "Plan limits remaining" card.
-/// `oauth` (default): read server-reported utilization headers via
-/// `sync_limits_oauth` and surface them verbatim. `jsonl`: legacy
-/// path — sum local transcript tokens against a configured cap. The
-/// UI no longer exposes the legacy path, but the dispatch in
-/// `compute_limits` stays so the JSONL data path keeps working as a
-/// fallback for users who haven't synced yet (returns idle/empty).
+/// `jsonl` (default): sum local transcript tokens against the plan's cap,
+/// no network. `oauth`: surface the utilization that Anthropic reports,
+/// read with the user's Claude Code login. That is an outbound call, so
+/// only the user selects it: the "Live limits" switch in Settings stores
+/// `oauth` when turned on and `jsonl` when turned off.
 pub const LIMITS_SOURCES: &[&str] = &["jsonl", "oauth"];
-pub const DEFAULT_LIMITS_SOURCE: &str = "oauth";
+pub const DEFAULT_LIMITS_SOURCE: &str = "jsonl";
 
 fn open<P: AsRef<Path>>(db: P) -> rusqlite::Result<Connection> {
     let c = Connection::open(db.as_ref())?;
@@ -211,6 +210,16 @@ pub fn set_theme<P: AsRef<Path>>(db: P, raw: &str) -> rusqlite::Result<Option<St
         write_str(db, "theme", trimmed)?;
         Ok(Some(trimmed.to_string()))
     }
+}
+
+/// Folder that Live > Explorer browses; `None` is the Claude projects folder.
+pub fn get_vault_path<P: AsRef<Path>>(db: P) -> rusqlite::Result<Option<String>> {
+    read_str(db, "vault_path")
+}
+/// An empty path clears the choice.
+pub fn set_vault_path<P: AsRef<Path>>(db: P, raw: &str) -> rusqlite::Result<Option<String>> {
+    write_or_delete_str(db.as_ref(), "vault_path", Some(raw))?;
+    get_vault_path(db)
 }
 
 /// Read the widget-metrics preference as a deduped, whitelisted, ordered
@@ -403,14 +412,6 @@ fn project_cap_key(slug: &str) -> String {
     format!("budget_project_{slug}_usd")
 }
 
-/// Read the configured monthly cap for `slug`, or `None` if unset / zero.
-pub fn get_project_budget<P: AsRef<Path>>(db: P, slug: &str) -> rusqlite::Result<Option<f64>> {
-    let key = project_cap_key(slug);
-    Ok(read_str(db, &key)?
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|f| *f > 0.0))
-}
-
 /// Persist a per-project cap. Pass `None` or `<= 0` to clear it.
 pub fn set_project_budget<P: AsRef<Path>>(
     db: P,
@@ -517,6 +518,13 @@ pub fn get_limits_source<P: AsRef<Path>>(db: P) -> rusqlite::Result<String> {
     Ok(read_str(db, "limits_source")?
         .filter(|v| LIMITS_SOURCES.contains(&v.as_str()))
         .unwrap_or_else(|| DEFAULT_LIMITS_SOURCE.into()))
+}
+
+/// True once the user turned live limits on. The switch in Settings stores
+/// both keys; neither default says yes. Gates the automatic call to
+/// Anthropic and the use of its last answer.
+pub fn live_limits_on<P: AsRef<Path>>(db: P) -> rusqlite::Result<bool> {
+    Ok(get_limits_enabled(db.as_ref())? && get_limits_source(db)? == "oauth")
 }
 
 pub fn set_limits_source<P: AsRef<Path>>(db: P, raw: &str) -> rusqlite::Result<String> {

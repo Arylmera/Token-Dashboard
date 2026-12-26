@@ -68,6 +68,7 @@ fn stats_to_report(id: &'static str, s: ScanStats) -> ScanReport {
         models: s.models,
         min_ts: s.min_ts,
         max_ts: s.max_ts,
+        unread: s.unread,
     }
 }
 

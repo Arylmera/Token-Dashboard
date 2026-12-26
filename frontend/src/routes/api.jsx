@@ -44,7 +44,7 @@ function ParamRow({ p }) {
       <td className="a-dim">{p.in}</td>
       <td className="a-mono a-dim">{type}</td>
       <td>
-        {required && <span className="a-badge a-badge-warn">required</span>}{" "}
+        {required && <span className="a-api-badge a-api-badge-warn">required</span>}{" "}
         {p.description || schema.description || ""}
       </td>
     </tr>

@@ -22,7 +22,7 @@ The dashboard exists because Claude Code session files are dense and
 unstructured: nobody wants to grep JSONL to figure out which prompt
 cost $4. This tool answers that question and a few related ones
 (per-project breakdown, cache hit value, expensive-tool attribution)
-with no telemetry, no signup, no internet.
+from local files, with no telemetry and no signup.
 
 ## Brand Personality
 

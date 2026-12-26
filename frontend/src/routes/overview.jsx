@@ -1,5 +1,5 @@
 import React from "react";
-import { D } from "../data-store.js";
+import { D, liveLimitsOn } from "../data-store.js";
 import { fmtCost, fmtCostWhole, fmtNum, fmtPct, fmtTokens } from "../format.js";
 import { KPI } from "../components/atoms.jsx";
 import { StripSpark } from "../components/charts.jsx";
@@ -128,13 +128,13 @@ export const Overview = ({ themeId, level = 1 }) => {
       {show("topStrip") && <TopStrip totals={totals} burn={burn} />}
       {show("budgetAlertBanner") && <BudgetAlertBanner />}
       {show("budgetBanner") && <BudgetBanner budget={D.budget} />}
-      {show("limitsCard") && <LimitsCard limits={D.limits} enabled={!!(D.prefs && D.prefs.limits_enabled)} />}
+      {show("limitsCard") && <LimitsCard limits={D.limits} enabled={liveLimitsOn(D.prefs)} />}
       {show("burnRateCard") && <BurnRateCard />}
       {show("kpiRow") && <KpiRow totals={totals} tc={tc} />}
       {show("dailyCharts") && <DailyCharts totals={totals} />}
       {showProjectsRow && (
         <section className="a-card-row">
-          {show("projectsTable") && <ProjectsTable totals={totals} />}
+          {show("projectsTable") && <ProjectsTable />}
           {show("modelsCard") && <ModelsCard tc={tc} />}
           {show("modelLeaderboard") && <ModelLeaderboard />}
         </section>

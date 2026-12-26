@@ -36,10 +36,13 @@ pub struct MonthRow {
 /// Per-month totals for the trailing `months` calendar months (including
 /// the current one). Sorted ascending by month so the UI can render
 /// oldest → newest as a typical timeline.
-pub fn history<P: AsRef<Path>>(db: P, months: u32) -> rusqlite::Result<Vec<MonthRow>> {
+pub fn history<P: AsRef<Path>>(
+    db: P,
+    months: u32,
+    pricing: &Pricing,
+) -> rusqlite::Result<Vec<MonthRow>> {
     let db = db.as_ref();
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     // USD budgets don't apply on subscription plans (Pro/Max/Team/etc.) —
     // hide them in History so the % and threshold columns don't pretend
     // to constrain spend they don't actually cap.
@@ -59,16 +62,17 @@ pub fn history<P: AsRef<Path>>(db: P, months: u32) -> rusqlite::Result<Vec<Month
 
     let offset = format!("-{} months", months.max(1) as i64);
     let mut stmt = conn.prepare(
-        "SELECT strftime('%Y-%m', timestamp) AS m, model, \
+        // usage_hourly: same sums as messages, a fraction of the rows.
+        "SELECT strftime('%Y-%m', first_ts) AS month, NULLIF(model, '') AS m, \
                 COALESCE(SUM(input_tokens), 0), \
                 COALESCE(SUM(output_tokens), 0), \
                 COALESCE(SUM(cache_read_tokens), 0), \
                 COALESCE(SUM(cache_create_5m_tokens), 0), \
                 COALESCE(SUM(cache_create_1h_tokens), 0) \
-         FROM messages \
+         FROM usage_hourly \
          WHERE type = 'assistant' \
-           AND timestamp >= date('now', ?1) \
-         GROUP BY m, model",
+           AND hour >= date('now', ?1) \
+         GROUP BY month, m",
     )?;
 
     let mut by_month: BTreeMap<String, (f64, i64)> = BTreeMap::new();
@@ -94,7 +98,7 @@ pub fn history<P: AsRef<Path>>(db: P, months: u32) -> rusqlite::Result<Vec<Month
             cache_create_1h_tokens: c1,
         };
         let cost = match model.as_deref() {
-            Some(m) => cost_for(m, &usage, &pricing).usd.unwrap_or(0.0),
+            Some(m) => cost_for(m, &usage, pricing).usd.unwrap_or(0.0),
             None => 0.0,
         };
         let entry = by_month.entry(m).or_insert((0.0, 0));
@@ -180,9 +184,28 @@ mod tests {
         insert_assistant(&conn, "a", &format!("{cur_month}-15T12:00:00Z"), 1_000_000);
         insert_assistant(&conn, "b", &format!("{prev_month}-15T12:00:00Z"), 2_000_000);
         drop(conn);
-        let rows = history(f.path(), 6).unwrap();
+        let rows = history(f.path(), 6, &Pricing::embedded()).unwrap();
         assert!(rows.iter().any(|r| r.month == cur_month));
         assert!(rows.iter().any(|r| r.month == prev_month));
+    }
+
+    #[test]
+    fn an_offset_timestamp_counts_in_its_utc_month() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        let (cur, prev): (String, String) = conn
+            .query_row(
+                "SELECT strftime('%Y-%m', 'now'), \
+                        strftime('%Y-%m', 'now', 'start of month', '-1 day')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        insert_assistant(&conn, "a", &format!("{cur}-01T00:30:00+02:00"), 1_000);
+        drop(conn);
+        let rows = history(f.path(), 3, &Pricing::embedded()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].month, prev);
     }
 
     #[test]
@@ -206,7 +229,7 @@ mod tests {
         // Budget = 2x this month's cost → ~50%, should fire the 50 threshold.
         set_monthly_budget(&conn, per_m * 2.0);
         drop(conn);
-        let rows = history(f.path(), 3).unwrap();
+        let rows = history(f.path(), 3, &Pricing::embedded()).unwrap();
         let row = rows.iter().find(|r| r.month == cur_month).unwrap();
         assert!(row.percent.is_some());
         assert!((row.percent.unwrap() - 50.0).abs() < 1.0);
@@ -222,7 +245,7 @@ mod tests {
             .unwrap();
         insert_assistant(&conn, "a", &format!("{cur_month}-15T12:00:00Z"), 1_000_000);
         drop(conn);
-        let rows = history(f.path(), 3).unwrap();
+        let rows = history(f.path(), 3, &Pricing::embedded()).unwrap();
         let row = rows.iter().find(|r| r.month == cur_month).unwrap();
         assert!(row.percent.is_none());
         assert!(row.max_threshold_fired.is_none());

@@ -190,3 +190,139 @@ fn rescan_with_same_content_does_not_duplicate_tool_calls() {
         "rescan must not duplicate tool_calls — INSERT needs to clear per-message first"
     );
 }
+
+/// `scripts/reread-history.py` clears the marks of the transcripts on disk.
+/// The history of a transcript that is gone stays, row by row.
+#[test]
+fn a_reread_keeps_the_rows_of_a_missing_transcript() {
+    let fx = setup();
+    let gone = fx.proj_dir.join("gone.jsonl");
+    let mut old = assistant_with_tool_use("g1", "msg-g", "2026-04-09T00:00:00Z", 70);
+    old["sessionId"] = json!("gone");
+    write_jsonl(&gone, &[old]);
+    write_jsonl(
+        &jsonl_path(&fx),
+        &[
+            user_record(),
+            assistant_with_tool_use("a1", "msg-a", "2026-04-10T00:00:01Z", 5),
+            assistant_with_tool_use("a2", "msg-a", "2026-04-10T00:00:02Z", 30),
+        ],
+    );
+    scan_dir(&fx.proj_root, &fx.db).unwrap();
+    let dump = || -> Vec<String> {
+        let c = Connection::open(&fx.db).unwrap();
+        let mut rows = Vec::new();
+        for sql in [
+            "SELECT json_array(uuid, session_id, timestamp, message_id, output_tokens, tool_calls_json) \
+             FROM messages ORDER BY uuid",
+            "SELECT json_array(message_uuid, session_id, tool_name, target, use_id, timestamp) \
+             FROM tool_calls ORDER BY message_uuid, use_id",
+            "SELECT json_array(hour, session_id, type, n, output_tokens) \
+             FROM usage_hourly ORDER BY hour, session_id, type",
+        ] {
+            let mut stmt = c.prepare(sql).unwrap();
+            let found = stmt.query_map([], |r| r.get(0)).unwrap();
+            rows.extend(found.map(Result::unwrap));
+        }
+        rows
+    };
+    let before = dump();
+    assert_eq!(before.iter().filter(|r| r.contains("\"gone\"")).count(), 3);
+
+    fs::remove_file(&gone).unwrap();
+    Connection::open(&fx.db)
+        .unwrap()
+        .execute(
+            "UPDATE files SET bytes_read = 0 WHERE path LIKE '%s1.jsonl'",
+            [],
+        )
+        .unwrap();
+    init_db(&fx.db).unwrap();
+    let stats = scan_dir(&fx.proj_root, &fx.db).unwrap();
+    assert_eq!(stats.messages, 3, "the transcript on disk was read again");
+    assert_eq!(dump(), before);
+}
+
+/// Two files can hold the same answer, one of them only its first line (a copy
+/// or a restored backup). The last line in time stays, whatever is read last.
+#[test]
+fn a_partial_copy_does_not_replace_the_last_line() {
+    for full_is_gone in [false, true] {
+        let fx = setup();
+        let full = jsonl_path(&fx);
+        let mut second = assistant_with_tool_use("a2", "msg-a", "2026-04-10T00:00:02Z", 500);
+        second["message"]["content"][0]["id"] = json!("tu2");
+        let first = assistant_with_tool_use("a1", "msg-a", "2026-04-10T00:00:01Z", 5);
+        write_jsonl(&full, &[first.clone(), second]);
+        scan_dir(&fx.proj_root, &fx.db).unwrap();
+        let copy = fx.proj_root.join("zcopy");
+        fs::create_dir_all(&copy).unwrap();
+        write_jsonl(&copy.join("s1.jsonl"), &[first]);
+        if full_is_gone {
+            fs::remove_file(&full).unwrap();
+        }
+        let conn = Connection::open(&fx.db).unwrap();
+        // As stored by 5.1.14, which lost the call of the first line.
+        conn.execute("DELETE FROM tool_calls WHERE use_id = 'tu1'", [])
+            .unwrap();
+        conn.execute("DELETE FROM files", []).unwrap();
+        scan_dir(&fx.proj_root, &fx.db).unwrap();
+        let got: (i64, String, i64, String, i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), uuid, output_tokens, project_slug, \
+                        json_array_length(tool_calls_json), \
+                        (SELECT COUNT(*) FROM tool_calls WHERE message_uuid = 'a2' \
+                           AND project_slug = messages.project_slug) FROM messages",
+                [],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            got,
+            (1, "a2".into(), 500, "C--work-sample".into(), 2, 2),
+            "full_is_gone={full_is_gone}"
+        );
+    }
+}
+
+/// A forked session repeats the lines of its parent, with the same uuids and
+/// another session id. Its calls count once, however often the files are read.
+#[test]
+fn a_forked_transcript_does_not_double_the_calls() {
+    let fx = setup();
+    for session in ["s1", "s2"] {
+        let lines: Vec<Value> = (1..=3)
+            .map(|i| {
+                let ts = format!("2026-04-10T00:00:0{i}Z");
+                let mut line = assistant_with_tool_use(&format!("a{i}"), "msg-a", &ts, i * 10);
+                line["sessionId"] = json!(session);
+                line["message"]["content"][0]["id"] = json!(format!("tu{i}"));
+                line
+            })
+            .collect();
+        write_jsonl(&fx.proj_dir.join(format!("{session}.jsonl")), &lines);
+    }
+    for _ in 0..3 {
+        scan_dir(&fx.proj_root, &fx.db).unwrap();
+        let c = Connection::open(&fx.db).unwrap();
+        let got: (i64, i64, i64, i64) = c
+            .query_row(
+                "SELECT COUNT(*), SUM(output_tokens), SUM(json_array_length(tool_calls_json)), \
+                        (SELECT COUNT(*) FROM tool_calls) FROM messages",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(got, (1, 30, 3, 3));
+        c.execute("DELETE FROM files", []).unwrap();
+    }
+}

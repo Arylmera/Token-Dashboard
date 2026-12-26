@@ -4,14 +4,14 @@ import { fmtCost, fmtTokens } from "../../format.js";
 import { HBar } from "../../components/atoms.jsx";
 import { SortHeader, useSortable } from "../../components/sortable.jsx";
 
-export const ProjectsTable = ({ totals }) => {
+export const ProjectsTable = () => {
   const rows = (D.projects || []).slice(0, 7);
   const barMax = Math.max(1, ...rows.map((p) => p.cost || 0));
   const { sorted, sortState, requestSort } = useSortable(rows, "cost", "desc", {
     name: (r) => r.name,
     cost: (r) => r.cost || 0,
     tokens: (r) => r.tokens || 0,
-    share: (r) => r.cost || 0,
+    share: (r) => r.share || 0,
   });
   const headProps = { state: sortState, requestSort };
   return (
@@ -36,7 +36,7 @@ export const ProjectsTable = ({ totals }) => {
               <td className="num">
                 <div className="a-bar-cell">
                   <HBar value={p.cost} max={barMax} />
-                  <span>{((p.cost / (totals.cost || 1)) * 100).toFixed(1)}%</span>
+                  <span>{(p.share * 100).toFixed(1)}%</span>
                 </div>
               </td>
             </tr>

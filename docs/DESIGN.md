@@ -359,7 +359,7 @@ Depth in the resting layout is conveyed by border + background contrast, not by 
 
 ### Live tab (vault-explorer subsystem)
 
-A self-contained subsystem ported from Praetorium (JS in `frontend/src/live/`, root class `.pr-root`; its stylesheet is served as `frontend/live.css` — the canonical Live CSS, wired into `index.html`), embedded as a tab and also openable as a Tauri pop-out window. It is **not a second design system**: its foundation block re-declares the same tokens (`#0A0E14` ink-slate page, carbon panels, `#4A9EFF` Console Blue accent held to ≤10%, Inter + JetBrains Mono, flat-by-default, 120ms `color`/`background` motion). The north star is the same instrument bench, framed as "The Terminal Status Readout": terminal-prompt chrome, mono everywhere, sharp panels, a dot-grid background and a single animated scan-line.
+A self-contained subsystem ported from Praetorium (JS in `frontend/src/live/`), embedded as a tab and also openable as a Tauri pop-out window. It is **not a second design system**: it reuses the dashboard's `a-*` components and theme tokens, and `frontend/live.css` holds only the cockpit graph and command palette rules (`#0A0E14` ink-slate page, carbon panels, `#4A9EFF` Console Blue accent held to ≤10%, Inter + JetBrains Mono, flat-by-default, 120ms `color`/`background` motion). The north star is the same instrument bench, framed as "The Terminal Status Readout": terminal-prompt chrome, mono everywhere, sharp panels, a dot-grid background and a single animated scan-line.
 
 - **Two-voice contract (stricter here):** Inter carries prose and body only; JetBrains Mono carries the brand prompt, nav, card titles, and every number / identifier. The Live surface leans more mono than the main dashboard.
 - **Secondary nav rail:** a slim icon rail (`.a-live-subrail`) that expands on hover, reusing the main dashboard's `.a-rail` / `.a-rail-link` / `.a-rail-ico` / `.a-rail-label` classes so it stays pixel-consistent with the primary nav.
@@ -382,7 +382,7 @@ The principle: **panel positions never shift between states.** The card shell �
 #### Loading
 - **No skeleton loaders. No spinners. No shimmer.** The dashboard renders cached data immediately with no visual diff. The brand dot is the loading signal — flat at rest, subtle pulse for 30s after a scan lands (`html[data-fresh]`). Only motion tied to state in the system.
 - **Cold load** (first paint, no cache): cards render with the empty-state shell. There is no loading-specific surface — empty and "loading from cold" look identical, which is correct because the user has no data to compare against.
-- **Inline async** (user-triggered, e.g. `POST /api/limits/sync`): the trigger button replaces its label with `…` (single Unicode ellipsis, mono, `--gull`). Button width preserved with `min-width`. No spinner glyph, no progress bar.
+- **Inline async** (user-triggered, e.g. `POST /api/limits/sync_oauth`): the trigger button replaces its label with `…` (single Unicode ellipsis, mono, `--gull`). Button width preserved with `min-width`. No spinner glyph, no progress bar.
 
 #### Error
 Two tiers — card-local and global.
@@ -406,7 +406,7 @@ Two tiers — card-local and global.
 - **Do** use 1px borders + `carbon-panel` on `ink-slate` to differentiate cards. Border + background contrast does the work that shadows would do in lazier systems.
 - **Do** keep the Opus/Sonnet/Haiku badge triple as the *only* place colored bg + colored border + colored text appear together. It is reserved for model identification.
 - **Do** transition `color` and `background` over 120ms (100ms on table rows). Snappy, not gummy. Layout properties (transform, width, height) do not animate.
-- **Do** treat the four themes as four complete identities sharing one token scale. Forge is not "dark with orange swapped in" — it is its own finish.
+- **Do** treat every theme as a complete identity sharing one token scale. Forge is not "dark with orange swapped in" — it is its own finish.
 
 ### Don't:
 

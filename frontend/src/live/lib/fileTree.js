@@ -1,6 +1,11 @@
 import { normalizePath as norm } from "./path.js";
 
-export function buildTree(files) {
+const byName = (a, b) => a.name.localeCompare(b.name);
+
+/** `sort` orders the files: "name", or "size" / "modified" from high to low.
+ *  Folders always stay in name order. */
+export function buildTree(files, sort = "name") {
+  const order = sort === "name" ? byName : (a, b) => (b[sort] ?? 0) - (a[sort] ?? 0) || byName(a, b);
   const root = { kind: "folder", name: "", path: "", folders: [], files: [], count: 0 };
   for (const file of files) {
     const parts = norm(file.rel).split("/").filter(Boolean);
@@ -14,11 +19,11 @@ export function buildTree(files) {
       }
       node = next;
     }
-    node.files.push({ kind: "file", name: fileName, rel: norm(file.rel) });
+    node.files.push({ kind: "file", name: fileName, rel: norm(file.rel), size: file.size, modified: file.modified });
   }
   const finish = (n) => {
-    n.folders.sort((a, b) => a.name.localeCompare(b.name));
-    n.files.sort((a, b) => a.name.localeCompare(b.name));
+    n.folders.sort(byName);
+    n.files.sort(order);
     let c = n.files.length;
     for (const sub of n.folders) c += finish(sub);
     n.count = c;

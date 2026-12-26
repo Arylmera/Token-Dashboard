@@ -19,3 +19,10 @@ export function dirname(p) {
   const i = norm.lastIndexOf("/");
   return i <= 0 ? norm : norm.slice(0, i);
 }
+
+/** Join a `/`-separated relative path to a base folder, in the base's own style:
+ *  backslashes for a Windows path, slashes for all others. */
+export function joinPath(base, rel) {
+  const sep = !base.startsWith("/") && base.includes("\\") ? "\\" : "/";
+  return base.replace(sep === "/" ? /\/+$/ : /[/\\]+$/, "") + sep + rel.split("/").join(sep);
+}

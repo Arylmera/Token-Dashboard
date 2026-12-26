@@ -99,6 +99,24 @@ impl Pricing {
     }
 }
 
+/// The newest listed model of a tier, by the numbers in its name. It stands for
+/// the tier in estimates that compare against no model in particular, so an
+/// edited price reaches them. A table without one gives the tier name itself.
+pub fn newest_model<'a>(tier: &'a str, pricing: &'a Pricing) -> &'a str {
+    let version = |name: &str| -> Vec<u32> {
+        strip_date_suffix(name)
+            .split('-')
+            .filter_map(|part| part.parse().ok())
+            .collect()
+    };
+    pricing
+        .models
+        .keys()
+        .filter(|name| tier_from_name(name) == Some(tier))
+        .max_by_key(|name| (version(name), name.as_str()))
+        .map_or(tier, String::as_str)
+}
+
 /// Token usage for a single message or aggregation row.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Usage {
@@ -108,6 +126,39 @@ pub struct Usage {
     pub cache_create_5m_tokens: i64,
     pub cache_create_1h_tokens: i64,
 }
+
+/// Query rows that carry the five usage columns convert straight to `Usage`,
+/// so a caller prices a row with `cost_for(model, &Usage::from(&row), …)`.
+macro_rules! usage_from_rows {
+    ($($row:ty),+ $(,)?) => {$(
+        impl From<&$row> for Usage {
+            fn from(r: &$row) -> Self {
+                Self {
+                    input_tokens: r.input_tokens,
+                    output_tokens: r.output_tokens,
+                    cache_read_tokens: r.cache_read_tokens,
+                    cache_create_5m_tokens: r.cache_create_5m_tokens,
+                    cache_create_1h_tokens: r.cache_create_1h_tokens,
+                }
+            }
+        }
+    )+};
+}
+
+usage_from_rows!(
+    crate::queries::ProjectModelUsage,
+    crate::day::DayHourRow,
+    crate::day::DayModelRow,
+    crate::day::DayProjectRow,
+    crate::day::DaySessionRow,
+    crate::queries::DailyModelRow,
+    crate::queries::ExpensivePromptRow,
+    crate::queries::HourlyRow,
+    crate::queries::ModelRow,
+    crate::queries::PhaseSplitRow,
+    crate::queries::SessionModelUsage,
+    crate::queries::TagAggregateRow,
+);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CostBreakdown {
@@ -246,6 +297,11 @@ fn write_overrides<P: AsRef<Path>>(db: P, overrides: &Overrides) -> rusqlite::Re
     Ok(())
 }
 
+/// `base` with the user's overrides: the prices every report must use.
+pub fn effective<P: AsRef<Path>>(db: P, base: &Pricing) -> rusqlite::Result<Pricing> {
+    Ok(apply_overrides(base, &get_pricing_overrides(db)?))
+}
+
 /// Merge `partial` into the override row for `model`. Returns the
 /// resulting per-model override (empty map signals fully cleared).
 pub fn set_pricing_override<P: AsRef<Path>>(
@@ -308,6 +364,19 @@ pub fn apply_overrides(pricing: &Pricing, overrides: &Overrides) -> Pricing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newest_model_goes_by_the_version() {
+        let mut p = Pricing::embedded();
+        assert_eq!(newest_model("sonnet", &p), "claude-sonnet-5-6");
+        let rates = p.models["claude-sonnet-5"].clone();
+        for name in ["claude-sonnet-5-10", "claude-3-7-sonnet-20250219"] {
+            p.models.insert(name.into(), rates.clone());
+        }
+        assert_eq!(newest_model("sonnet", &p), "claude-sonnet-5-10");
+        p.models.clear();
+        assert_eq!(newest_model("sonnet", &p), "sonnet");
+    }
 
     #[test]
     fn embedded_loads() {

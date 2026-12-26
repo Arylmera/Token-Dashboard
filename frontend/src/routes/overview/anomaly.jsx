@@ -2,6 +2,7 @@ import React from "react";
 import { D } from "../../data-store.js";
 import { fmtCost } from "../../format.js";
 import { displayProject } from "../../project-name.js";
+import { rowAction } from "../../row-action.js";
 
 export const AnomalyCard = () => {
   const rows = D.anomalies || [];
@@ -28,7 +29,7 @@ export const AnomalyCard = () => {
             <tr
               key={a.session_id}
               className="clickable"
-              onClick={() => { window.location.hash = `/sessions/${encodeURIComponent(a.session_id)}`; }}
+              {...rowAction(() => { window.location.hash = `/sessions/${encodeURIComponent(a.session_id)}`; })}
             >
               <td className="mono">{a.session_id.slice(0, 8)}</td>
               <td className="mono" title={a.project_slug}>{displayProject(a.project_slug)}</td>

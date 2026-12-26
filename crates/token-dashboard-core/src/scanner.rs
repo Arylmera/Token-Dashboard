@@ -5,18 +5,24 @@
 //! - `(session_id, message_id)` is the dedup key, not `uuid` (CLAUDE.md).
 //! - High-water mark is the byte offset of the *last fully-parsed* line, so
 //!   a partial line mid-flush is retried on the next scan.
-//! - `INSERT OR REPLACE` on `messages` by `uuid`; `tool_calls` cleared by
-//!   `message_uuid` before reinsert so rescans are idempotent.
+//! - `INSERT OR REPLACE` on `messages` by `uuid`; a `tool_calls` row is cleared
+//!   by `(message_uuid, use_id)` before reinsert so rescans are idempotent.
+//! - An answer is written one content block per line: the kept line inherits
+//!   the tool calls of the lines it replaces.
 //! - A file is ingested in transactions of [`BATCH_ROWS`] records, each
 //!   committing its rows together with the offset they reach.
+//! - A file that cannot be read is skipped and reported in
+//!   [`ScanStats::unread`]; its mark stays. A database error stops the scan.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{named_params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    named_params, params, Connection, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde_json::Value;
 use walkdir::WalkDir;
 
@@ -49,7 +55,22 @@ INSERT INTO tool_calls (
 )
 "#;
 
-const DELETE_TOOLS: &str = "DELETE FROM tool_calls WHERE message_uuid=?";
+const DELETE_UNNAMED_TOOLS: &str = "DELETE FROM tool_calls WHERE message_uuid=? AND use_id IS NULL";
+const DELETE_TOOL: &str = "DELETE FROM tool_calls WHERE message_uuid=? AND use_id=?";
+
+/// The stored line of an answer that is later than the given one.
+const LATER_LINE: &str = "SELECT uuid, project_slug FROM messages \
+    WHERE session_id = ?1 AND message_id = ?2 AND uuid != ?3 \
+      AND (timestamp, output_tokens) > (?4, ?5) \
+    ORDER BY timestamp DESC, output_tokens DESC LIMIT 1";
+
+const SUMMARIZE_TOOLS: &str = r#"
+UPDATE messages SET tool_calls_json = (
+  SELECT json_group_array(json_object('name', tool_name, 'target', target)) FROM (
+    SELECT tool_name, target FROM tool_calls
+     WHERE message_uuid = ?1 AND tool_name != '_tool_result' ORDER BY timestamp, id)
+) WHERE uuid = ?1 AND EXISTS (SELECT 1 FROM tool_calls WHERE message_uuid = ?1)
+"#;
 
 #[derive(Debug, Clone, Default)]
 pub struct ScanStats {
@@ -62,6 +83,36 @@ pub struct ScanStats {
     pub models: Vec<String>,
     pub min_ts: Option<String>,
     pub max_ts: Option<String>,
+    /// Transcripts and folders that this scan could not read. Their marks are
+    /// as they were, so the next scan tries them again.
+    pub unread: Vec<Unread>,
+}
+
+/// A transcript or folder that a scan skipped.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Unread {
+    pub path: PathBuf,
+    pub error: String,
+}
+
+/// Why a file was not read to its end.
+enum ReadError {
+    /// The file: the scan goes on with the others.
+    File(std::io::Error),
+    /// The database: every other file would fail too.
+    Db(rusqlite::Error),
+}
+
+impl From<std::io::Error> for ReadError {
+    fn from(e: std::io::Error) -> Self {
+        ReadError::File(e)
+    }
+}
+
+impl From<rusqlite::Error> for ReadError {
+    fn from(e: rusqlite::Error) -> Self {
+        ReadError::Db(e)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -183,7 +234,50 @@ fn ingest_record(
         Some(serde_json::to_string(&summary).unwrap_or_else(|_| "[]".into()))
     };
 
+    // A line that is read again, or from a partial copy of the file, can be
+    // older than the stored one. That one stays, with the calls of this line.
     if let Some(mid) = message_id.as_deref() {
+        let last: Option<(String, String)> = conn
+            .prepare_cached(LATER_LINE)?
+            .query_row(
+                params![session_id, mid, uuid, timestamp, output_tokens],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((last, last_project)) = last {
+            evict_prior_snapshots(conn, &session_id, mid, &last)?;
+            let tool_count = tools.len() as u64;
+            for (tool_name, target, use_id, result_tokens, is_error) in tools {
+                let known = use_id.is_none()
+                    || conn
+                        .prepare_cached(
+                            "SELECT EXISTS (SELECT 1 FROM tool_calls \
+                             WHERE message_uuid = ? AND use_id = ?)",
+                        )?
+                        .query_row(params![last, use_id], |r| r.get(0))?;
+                if known {
+                    continue;
+                }
+                conn.prepare_cached(INSERT_TOOL)?.execute(named_params! {
+                    ":message_uuid": last,
+                    ":session_id": session_id,
+                    ":project_slug": last_project,
+                    ":tool_name": tool_name,
+                    ":target": target,
+                    ":use_id": use_id,
+                    ":result_tokens": result_tokens,
+                    ":is_error": is_error,
+                    ":timestamp": timestamp,
+                })?;
+            }
+            summarize_tools(conn, &last)?;
+            return Ok(Some(IngestSummary {
+                session_id,
+                timestamp,
+                model,
+                tool_count,
+            }));
+        }
         evict_prior_snapshots(conn, &session_id, mid, &uuid)?;
     }
 
@@ -216,13 +310,19 @@ fn ingest_record(
         ":tool_calls_json": tool_calls_json,
     })?;
 
-    // tool_calls has no natural unique key; clear any prior rows for this
-    // uuid so full rescans stay idempotent instead of duplicating rows.
-    conn.prepare_cached(DELETE_TOOLS)?.execute([&uuid])?;
+    // tool_calls has no natural unique key; clear the prior rows of this line
+    // so full rescans stay idempotent instead of duplicating rows. The calls
+    // of the answer's other lines have other use ids and stay.
+    conn.prepare_cached(DELETE_UNNAMED_TOOLS)?
+        .execute([&uuid])?;
 
     let tool_count = tools.len() as u64;
     let mut insert_tool = conn.prepare_cached(INSERT_TOOL)?;
     for (tool_name, target, use_id, result_tokens, is_error) in tools {
+        if use_id.is_some() {
+            conn.prepare_cached(DELETE_TOOL)?
+                .execute(params![uuid, use_id])?;
+        }
         insert_tool.execute(named_params! {
             ":message_uuid": uuid,
             ":session_id": session_id,
@@ -234,6 +334,15 @@ fn ingest_record(
             ":is_error": is_error,
             ":timestamp": timestamp,
         })?;
+    }
+    if message_id.is_some() {
+        // This line named only its own calls; list those of the whole answer.
+        let stored: i64 = conn
+            .prepare_cached("SELECT COUNT(*) FROM tool_calls WHERE message_uuid = ?")?
+            .query_row([&uuid], |r| r.get(0))?;
+        if stored > tool_count as i64 {
+            summarize_tools(conn, &uuid)?;
+        }
     }
 
     Ok(Some(IngestSummary {
@@ -251,12 +360,20 @@ struct IngestSummary {
     tool_count: u64,
 }
 
-/// Remove older streaming snapshots for the same `(session_id, message_id)`.
+/// List the calls of a whole answer in the column that the session page reads.
+pub fn summarize_tools(conn: &Connection, uuid: &str) -> rusqlite::Result<()> {
+    conn.prepare_cached(SUMMARIZE_TOOLS)?.execute([uuid])?;
+    Ok(())
+}
+
+/// Replace the other lines of the same `(session_id, message_id)`.
 ///
-/// Claude Code writes 2–3 JSONL lines per assistant response (partial → final)
-/// with identical `message.id` but distinct top-level uuids. Only the final
-/// tally matches billing, so earlier snapshots must be replaced, not summed.
-fn evict_prior_snapshots(
+/// Claude Code writes several JSONL lines per assistant response (one per
+/// content block, or partial → final) with identical `message.id` but distinct
+/// top-level uuids. Only the final tally matches billing, so earlier lines must
+/// be replaced, not summed. Their tool calls are not repeated in the last line:
+/// they move to it.
+pub fn evict_prior_snapshots(
     conn: &Connection,
     session_id: &str,
     message_id: &str,
@@ -271,7 +388,15 @@ fn evict_prior_snapshots(
         })?
         .collect::<rusqlite::Result<_>>()?;
     for uuid in &uuids {
-        conn.prepare_cached(DELETE_TOOLS)?.execute([uuid])?;
+        conn.prepare_cached(DELETE_UNNAMED_TOOLS)?.execute([uuid])?;
+        // A forked session repeats lines, so the last one can have the calls.
+        conn.prepare_cached(
+            "DELETE FROM tool_calls WHERE message_uuid=? AND use_id IN \
+             (SELECT use_id FROM tool_calls WHERE message_uuid=?)",
+        )?
+        .execute([keep_uuid, uuid])?;
+        conn.prepare_cached("UPDATE tool_calls SET message_uuid=? WHERE message_uuid=?")?
+            .execute([keep_uuid, uuid])?;
         conn.prepare_cached("DELETE FROM messages WHERE uuid=?")?
             .execute([uuid])?;
     }
@@ -290,7 +415,11 @@ pub fn scan_file(
     conn: &Connection,
     start_byte: u64,
 ) -> rusqlite::Result<FileScanPublic> {
-    scan_chunk(path, project_slug, conn, start_byte, u64::MAX).map(Into::into)
+    match scan_chunk(path, project_slug, conn, start_byte, u64::MAX) {
+        Ok(sub) => Ok(sub.into()),
+        Err(ReadError::Db(e)) => Err(e),
+        Err(ReadError::File(e)) => Err(rusqlite::Error::ToSqlConversionFailure(Box::new(e))),
+    }
 }
 
 /// [`scan_file`], stopping after `max_rows` ingested records with `more` set.
@@ -300,19 +429,15 @@ fn scan_chunk(
     conn: &Connection,
     start_byte: u64,
     max_rows: u64,
-) -> rusqlite::Result<FileScan> {
+) -> Result<FileScan, ReadError> {
     let mut sub = FileScan {
         end_offset: start_byte,
         ..Default::default()
     };
 
-    let f = match File::open(path) {
-        Ok(f) => f,
-        Err(_) => return Ok(sub),
-    };
-    let mut reader = BufReader::new(f);
+    let mut reader = BufReader::new(File::open(path)?);
     if start_byte > 0 {
-        reader.seek(SeekFrom::Start(start_byte)).map_err(io_err)?;
+        reader.seek(SeekFrom::Start(start_byte))?;
     }
     let mut pos = start_byte;
     let mut buf = Vec::new();
@@ -322,7 +447,7 @@ fn scan_chunk(
             break;
         }
         buf.clear();
-        let n = reader.read_until(b'\n', &mut buf).map_err(io_err)?;
+        let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
             break; // EOF
         }
@@ -380,10 +505,6 @@ fn scan_chunk(
     Ok(sub)
 }
 
-fn io_err(e: std::io::Error) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-}
-
 #[derive(Debug, Default)]
 pub struct FileScanPublic {
     pub messages: u64,
@@ -425,10 +546,10 @@ pub(crate) fn now_secs_f64() -> f64 {
 }
 
 /// `(mtime, size)` from one stat call: a full walk makes one per transcript.
-fn file_stamp(path: &Path) -> Option<(f64, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    let mtime = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some((mtime.as_secs_f64(), m.len()))
+fn file_stamp(path: &Path) -> std::io::Result<(f64, u64)> {
+    let m = std::fs::metadata(path)?;
+    let mtime = m.modified()?.duration_since(UNIX_EPOCH);
+    Ok((mtime.map_or(0.0, |d| d.as_secs_f64()), m.len()))
 }
 
 /// Connection tuned for bulk ingest. The indexes on `messages` are keyed by
@@ -450,21 +571,38 @@ pub fn scan_dir<P: AsRef<Path>, Q: AsRef<Path>>(
         return Ok(totals.finalize());
     }
     let conn = open_writer(db_path.as_ref())?;
-    for entry in WalkDir::new(&root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter(|e| e.path().extension().map(|x| x == "jsonl").unwrap_or(false))
-    {
-        scan_one(&conn, &root, entry.path(), &mut totals)?;
-    }
+    scan_tree(&conn, &root, &root, &mut totals)?;
     finish(&conn, totals)
+}
+
+/// Every transcript below `folder`.
+fn scan_tree(
+    conn: &Connection,
+    root: &Path,
+    folder: &Path,
+    totals: &mut TotalsAcc,
+) -> rusqlite::Result<()> {
+    for entry in WalkDir::new(folder) {
+        match entry {
+            Ok(e) => {
+                if e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "jsonl") {
+                    scan_or_skip(conn, root, e.path(), totals)?;
+                }
+            }
+            Err(e) => {
+                let path = e.path().unwrap_or(folder).to_path_buf();
+                totals.skip(path, e.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Like [`scan_dir`], but only for `paths` (the files a filesystem watcher
 /// saw change). Walking every transcript costs ~1s on a large history even
 /// when nothing changed, and the watcher fires while Claude is working.
-/// Paths outside `projects_root`, missing, or not `.jsonl` are ignored.
+/// Paths outside `projects_root`, missing, or not `.jsonl` are ignored. A
+/// folder, which a scan reports when it cannot list it, is walked.
 pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
     projects_root: P,
     db_path: Q,
@@ -477,6 +615,8 @@ pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
     let canon_root = root.canonicalize().ok();
     let conn = open_writer(db_path.as_ref())?;
     let mut totals = TotalsAcc::default();
+    // Two spellings of one path are the same file after the mapping.
+    let mut seen = HashSet::new();
     for path in paths {
         let path = if path.starts_with(root) {
             path.clone()
@@ -485,11 +625,36 @@ pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
         } else {
             continue;
         };
-        if path.extension().is_some_and(|x| x == "jsonl") && path.is_file() {
-            scan_one(&conn, root, &path, &mut totals)?;
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => scan_tree(&conn, root, &path, &mut totals)?,
+            Ok(m) if m.is_file() && path.extension().is_some_and(|x| x == "jsonl") => {
+                scan_or_skip(&conn, root, &path, &mut totals)?;
+            }
+            Ok(_) => {}
+            Err(e) => totals.skip(path, e),
         }
     }
     finish(&conn, totals)
+}
+
+/// [`scan_one`], but a file that cannot be read does not stop the scan.
+fn scan_or_skip(
+    conn: &Connection,
+    root: &Path,
+    path: &Path,
+    totals: &mut TotalsAcc,
+) -> rusqlite::Result<()> {
+    match scan_one(conn, root, path, totals) {
+        Err(ReadError::Db(e)) => Err(e),
+        Err(ReadError::File(e)) => {
+            totals.skip(path.to_path_buf(), e);
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
 }
 
 /// Ingest whatever `path` gained since its recorded offset.
@@ -498,10 +663,8 @@ fn scan_one(
     root: &Path,
     path: &Path,
     totals: &mut TotalsAcc,
-) -> rusqlite::Result<()> {
-    let Some((mtime, size)) = file_stamp(path) else {
-        return Ok(());
-    };
+) -> Result<(), ReadError> {
+    let (mtime, size) = file_stamp(path)?;
 
     let path_s = path.to_string_lossy().into_owned();
     let read: Option<i64> = conn
@@ -523,7 +686,6 @@ fn scan_one(
         Some(s) => s,
         None => return Ok(()),
     };
-    totals.files += 1;
     loop {
         // Immediate: a deferred transaction that reads first and then writes
         // fails with SQLITE_BUSY at once instead of waiting busy_timeout.
@@ -547,6 +709,7 @@ fn scan_one(
         let more = sub.more;
         totals.absorb(sub, &slug);
         if !more {
+            totals.files += 1;
             return Ok(());
         }
     }
@@ -591,9 +754,20 @@ struct TotalsAcc {
     models: BTreeSet<String>,
     min_ts: Option<String>,
     max_ts: Option<String>,
+    unread: Vec<Unread>,
 }
 
 impl TotalsAcc {
+    fn skip(&mut self, path: PathBuf, error: std::io::Error) {
+        // Deleted since it was listed: nothing is left to read.
+        if error.kind() != std::io::ErrorKind::NotFound {
+            self.unread.push(Unread {
+                path,
+                error: error.to_string(),
+            });
+        }
+    }
+
     fn absorb(&mut self, sub: FileScan, slug: &str) {
         self.messages += sub.messages;
         self.tools += sub.tools;
@@ -622,6 +796,7 @@ impl TotalsAcc {
             models: self.models.into_iter().collect(),
             min_ts: self.min_ts,
             max_ts: self.max_ts,
+            unread: self.unread,
         }
     }
 }

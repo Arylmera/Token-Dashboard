@@ -10,6 +10,100 @@ human-curated highlights.
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-26
+
+### Changed
+- Live rate limits are now opt-in: the app no longer calls Anthropic until you
+  turn on **Live limits** in Settings, and turning it off stops the calls. If you
+  had turned it on in 4.0.7 or later, it stays on. Otherwise limits are estimated from local
+  transcripts.
+
+### Fixed
+
+- Tool calls of an answer that Claude Code writes over several transcript
+  lines are all counted. Before, each line removed the calls of the line
+  before it. This applies to newly read lines; rows already stored do not
+  change.
+- The tool cost and model efficiency reports show the real errors, result
+  sizes and result costs; they read them on the wrong row and always showed
+  zero.
+- Prices that you edit in Settings are used in every cost: overview, projects,
+  sessions, prompts, tags, budgets, alerts, tips and exports. The
+  `TOKEN_DASHBOARD_PRICING` file also reaches the budget, burn-rate, anomaly
+  and tool-cost reports. The cost of a skill and
+  the Sonnet side of the right-size tip follow the newest Sonnet model.
+- The right-size tip computes its savings from the price table, not from old
+  fixed prices that made them about 3.5 times too high.
+- The Overview page shows the priced cost of each day and each project.
+  Before, it split the cost of the range by token count, which was wrong by up
+  to 63 % per project.
+- The share of each project divides by the cost of the same period, not by the
+  all-time cost.
+- The Token sink names the selected period instead of "all-time".
+- The local limit estimate, the hourly chart and the activity map count from
+  the exact start of their window. They took in the whole first day.
+- Prompts today, turns per session and the activity map count only the prompts
+  you typed. They also counted tool results and subagent prompts, about ten
+  times too many.
+- Wasted prompts finds the answer of nearly every long prompt, with the same
+  pairing as the expensive prompts report. It matched about one in ten.
+- Budget alerts are no longer lost or sent twice. Opening the page does not
+  use up an alert, two scans that end together send it once, and an alert that
+  nobody received is tried again after the next scan.
+- The budget fields in Settings show the saved amounts again, and emptying a
+  field removes its budget.
+- Links from the calendar, the cache report and the anomalies open their own
+  session. When the session is not in the list, the page says so and no longer
+  shows another one.
+- The activity map says local time, which is what it shows.
+- The Tags page refreshes with the rest of the dashboard.
+- The size and date buttons in Live > Explorer > Files sort the files, and
+  each file shows its size.
+- Notes and transcripts open in the Explorer on macOS and Linux.
+- The 5h tile of the widget shows the used share. It always showed 0 %, and
+  shows a dash when no limit is known.
+- With live limits, the weekly forecast starts at the beginning of the week.
+  It gave the reset date for every user.
+- A pull from another machine that answers with something unreadable, or that
+  cannot be stored, shows its error in Settings.
+- A failed database export removes its temporary copy.
+- An answer that another machine was still writing during a pull is counted
+  once after the next pull. Its first part stayed and was added to the total.
+- On Windows, a message from Live reaches Claude unchanged when Claude Code
+  was installed with npm. With some characters in it, the run did not start.
+- Links that leave the app are opened by Windows itself, not through a command
+  line.
+- The tray tooltip (and the badge on the macOS dock) shows the tokens and the
+  cost of today. It showed the total of all time.
+- When one report fails, the change of range goes on: the other figures appear
+  and a banner names the failed request. Before, all the old figures stayed
+  under the new title.
+- Semi-bold figures and headings in the mono font use the real 600 weight, not
+  bold.
+- Settings says that attached sources are stored but not read yet.
+- The folder chosen for Live > Explorer survives a restart, and a reset shows
+  the default folder at once.
+- Notes in Live > Explorer show without active content: scripts, event
+  attributes and addresses that run code are left out. Other raw HTML in a
+  note shows as text.
+- The freshness badge says stale after five minutes without a scan, not after
+  30 seconds without new usage. The cockpit theme uses the same rule.
+- With local limits too, the weekly forecast counts down to the reset when the
+  limit holds until then. Before, it said "cap reached" on the reset date.
+- The budget alert card of the Overview shows again when a daily, weekly or
+  monthly cap is spent, nearly spent, or will be at the present rate (API
+  plan).
+- "Import DB" counts an answer once when two exports of the same machine hold
+  different lines of it.
+- `scripts/reread-history.py` reads all transcripts again, once, to recover
+  the tool calls that earlier versions lost. It makes a checked backup first,
+  and a second run names the transcripts that could not be read yet.
+- A partial copy of a transcript no longer replaces the final figures of an
+  answer.
+- A transcript that cannot be read, for example because another program locks
+  it, no longer stops the scan. The others are read, the Overview names the
+  skipped one, and each scan tries it again.
+
 ## [5.1.14] - 2026-12-25
 
 ### Added

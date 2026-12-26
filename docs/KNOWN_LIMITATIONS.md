@@ -44,6 +44,29 @@ The first scan on a heavy user's machine reads tens of MB across
 hundreds of JSONLs. Subsequent scans are incremental (size +
 byte-offset tracking in the `files` table), so they're fast.
 
+## Tool calls are missing from history read by 5.1.14 or earlier
+
+Those versions kept only the tool calls of the last line of an answer. New
+lines are read correctly, but the app never reads old ones again by itself. To
+fill the gap, start the new version once, quit it (also in the tray), and run
+[`scripts/reread-history.py`](../scripts/reread-history.py):
+
+```bash
+python scripts/reread-history.py          # shows what it would do
+python scripts/reread-history.py --run    # backup, check, reset the scan marks
+```
+
+The next start reads all transcripts again in the background, about half an
+hour for 10 GB. Transcripts that Claude Code has deleted cannot be read again:
+their figures stay as they are. One that comes back, for example with its
+drive, is read then. The script refuses until the
+new version has opened the database once. It needs free space for twice the
+database, and prints how to go back.
+
+A transcript that another program locks is skipped, and the app tries it again
+at each scan. To see if one is left, quit the app when it has finished and run
+the script again: it names the transcripts that were not read to the end.
+
 ## Running two dashboards against the same DB
 
 Both will fight over the SQLite file and produce inconsistent numbers
@@ -55,7 +78,7 @@ second device's browser at it.
 ## webkit2gtk SSE drops on Linux
 
 webkit2gtk has a documented history of dropping idle long-poll
-connections. The frontend's `api-client.js` includes a 90-second
+connections. The frontend's `stream-client.js` includes a 90-second
 first-frame watchdog and a 3-failure consecutive-reconnect counter
 that switches the page into a 15-second polling loop instead. Once
 polling is active it stays active for that page session — flapping
@@ -69,14 +92,6 @@ from `messages` / `tool_calls` directly. When no sources are attached
 the output is identical (the python view was a passthrough); when a
 user attaches a second DB, totals will only reflect the local DB
 until the ATTACH layer ports.
-
-## first_prompt is empty in CSV exports
-
-`/api/export.csv` includes a `first_prompt` column that's always empty
-in the v4 build — `recent_sessions` doesn't run the per-session
-sub-query that populates it yet. Visible session rows in the Sessions
-tab still show first prompts (they come from
-`/api/sessions?...&order=recent` which has its own enrichment path).
 
 ## project_name reuses project_slug
 

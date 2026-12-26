@@ -95,7 +95,7 @@ export const SourcesCard = () => {
       <div className="a-card-head">
         <h2>Attached sources</h2>
         <span className="a-card-meta">
-          {loaded ? `${sources.length} attached · unioned into reads when enabled` : "loading…"}
+          {loaded ? `${sources.length} attached · not in the totals yet` : "loading…"}
         </span>
       </div>
       <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
@@ -110,7 +110,7 @@ export const SourcesCard = () => {
           />
         </label>
         <span className="a-card-meta" style={{ flex: 1, minWidth: 200 }}>
-          Unlike "import DB" (which merges into the local DB), attached sources stay as separate files. Toggle each one to include or exclude its data from every dashboard query. Best for unioning DBs from <em>different</em> machines — re-attaching your own export will double totals.
+          Attached files are stored here, but this version does not read them: they change no figure, on or off. To add the data of another machine, use "import DB", which merges it into the local DB.
         </span>
       </div>
       {status && (

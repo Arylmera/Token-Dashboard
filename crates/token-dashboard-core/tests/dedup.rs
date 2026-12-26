@@ -253,3 +253,64 @@ fn assistant_without_message_id_falls_back_to_uuid() {
 
     assert_eq!(rows, vec!["a1".to_string(), "a2".to_string()]);
 }
+
+/// Claude Code writes one content block per line, all with the same message id.
+#[test]
+fn tool_calls_split_over_lines_are_all_kept() {
+    let fx = setup();
+    let line = |uuid: &str, tool: Option<&str>, sec: u32| {
+        let content = match tool {
+            Some(id) => json!([{"type": "tool_use", "id": id, "name": "Read",
+                "input": {"file_path": format!("{id}.py")}}]),
+            None => json!([{"type": "text", "text": "I read three files."}]),
+        };
+        json!({
+            "type": "assistant", "uuid": uuid, "sessionId": "s1",
+            "timestamp": format!("2026-04-10T00:00:0{sec}Z"), "isSidechain": false,
+            "message": {"id": "msg_M", "model": "claude-opus-4-7", "content": content,
+                "usage": {"input_tokens": 1, "output_tokens": 50}}
+        })
+    };
+    let all = [
+        line("l0", None, 0),
+        line("l1", Some("t1"), 1),
+        line("l2", Some("t2"), 2),
+        line("l3", Some("t3"), 3),
+    ];
+    let state = || {
+        let conn = Connection::open(&fx.db).unwrap();
+        let tools: String = conn
+            .query_row(
+                "SELECT group_concat(message_uuid || ':' || use_id) FROM \
+                 (SELECT * FROM tool_calls ORDER BY timestamp, use_id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let (n, summary): (i64, String) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(tool_calls_json) FROM messages",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        (tools, n, summary)
+    };
+    // The answer arrives over two scans, so the merge also crosses a scan.
+    write_jsonl(&jsonl_path(&fx), &all[..2]);
+    scan_dir(&fx.proj_root, &fx.db).unwrap();
+    append_jsonl(&jsonl_path(&fx), &all[2..]);
+    scan_dir(&fx.proj_root, &fx.db).unwrap();
+    let first = state();
+    assert_eq!((first.0.as_str(), first.1), ("l3:t1,l3:t2,l3:t3", 1));
+    for f in ["t1.py", "t2.py", "t3.py"] {
+        assert!(first.2.contains(f), "{}", first.2);
+    }
+    // A full re-read lands on the same rows.
+    Connection::open(&fx.db)
+        .unwrap()
+        .execute("DELETE FROM files", [])
+        .unwrap();
+    scan_dir(&fx.proj_root, &fx.db).unwrap();
+    assert_eq!(state(), first);
+}

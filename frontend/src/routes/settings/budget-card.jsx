@@ -17,11 +17,7 @@ export const BudgetCard = () => {
       .then((r) => r.json())
       .then((d) => {
         if (cancelled || !d) return;
-        const next = {
-          daily:   d.daily?.cap_usd   != null ? String(d.daily.cap_usd)   : "",
-          weekly:  d.weekly?.cap_usd  != null ? String(d.weekly.cap_usd)  : "",
-          monthly: d.monthly?.cap_usd != null ? String(d.monthly.cap_usd) : "",
-        };
+        const next = Object.fromEntries(BUDGET_FIELDS.map(({ id }) => [id, String(d[id] ?? "")]));
         setValues(next);
         setDrafts(next);
       })

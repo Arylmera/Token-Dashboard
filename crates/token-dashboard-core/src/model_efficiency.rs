@@ -2,8 +2,8 @@
 //!
 //! An "accepted edit" is approximated as a successful invocation of one of
 //! the file-mutating tools (`Edit`, `Write`, `NotebookEdit`) where
-//! `tool_calls.is_error = 0`. Each row aggregates, per model, the assistant
-//! token cost over the lookback window alongside the count of accepted
+//! `tool_calls.is_error = 0` on both the call and its result row. Each row
+//! aggregates, per model, the assistant token cost over the lookback window alongside the count of accepted
 //! edits, yielding a cost-per-edit ratio that surfaces which model gives
 //! the best edit-throughput per dollar on this user's actual work.
 //!
@@ -16,6 +16,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 
 use crate::pricing::{cost_for, Pricing, Usage};
+use crate::queries::WITH_FAILED;
 
 /// One leaderboard row per model. `cost_per_edit_usd` is `None` when
 /// the model produced zero accepted edits in the window.
@@ -66,15 +67,17 @@ pub fn leaderboard_with_pricing(
     // Per-model accepted-edit counts. `tool_calls` doesn't carry the
     // assistant message's model, so we join back through `messages`. A tool
     // call is never older than its message, so the window bounds both sides.
-    let mut stmt = conn.prepare(
-        "SELECT m.model, COUNT(*) AS edits \
+    let mut stmt = conn.prepare(&format!(
+        "{WITH_FAILED} SELECT m.model, COUNT(*) AS edits \
          FROM tool_calls tc INDEXED BY idx_tools_usage \
          CROSS JOIN messages m INDEXED BY idx_messages_parent ON m.uuid = tc.message_uuid \
+         LEFT JOIN failed ON failed.session_id = tc.session_id AND failed.use_id = tc.use_id \
          WHERE m.type = 'assistant' AND m.timestamp >= ?1 AND tc.timestamp >= ?1 \
            AND tc.is_error = 0 \
+           AND failed.use_id IS NULL \
            AND tc.tool_name IN ('Edit','Write','NotebookEdit') \
          GROUP BY m.model",
-    )?;
+    ))?;
     let mut edits_map: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     for row in stmt.query_map(params![cutoff], |r| {
         Ok((
@@ -240,6 +243,23 @@ mod tests {
             .expect("sonnet row present");
         assert_eq!(sonnet.edits, 0);
         assert!(sonnet.cost_per_edit_usd.is_none());
+    }
+
+    #[test]
+    fn an_edit_whose_result_row_failed_is_not_accepted() {
+        let f = fresh_db();
+        let c = Connection::open(f.path()).unwrap();
+        let ts = recent_iso(&c);
+        insert_assistant(&c, "m1", "claude-opus-4-7", &ts, 0);
+        insert_tool(&c, "m1", "Edit", "a.rs", 0, &ts);
+        insert_tool(&c, "m1", "Write", "b.rs", 0, &ts);
+        c.execute(
+            "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, use_id, is_error, timestamp) \
+             VALUES ('u', 's', 'p', '_tool_result', 't-m1-Edit', 1, ?)",
+            [&ts],
+        )
+        .unwrap();
+        assert_eq!(leaderboard(&c, 30).unwrap()[0].edits, 1);
     }
 
     #[test]

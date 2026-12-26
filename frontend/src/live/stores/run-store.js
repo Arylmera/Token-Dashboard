@@ -45,9 +45,6 @@ export function ownedClaudeIds() {
 export function isRunning(sid) {
   return localSessionsStore.get().get(sid)?.status === "running";
 }
-export function anyRunning() {
-  return [...localSessionsStore.get().values()].some((s) => s.status === "running");
-}
 
 function updateSession(sid, patch) {
   localSessionsStore.set((prev) => {

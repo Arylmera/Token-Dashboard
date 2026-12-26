@@ -5,6 +5,7 @@ import { AreaChart } from "../components/charts.jsx";
 import { PageNav, SortHeader, usePaginated, useSortable } from "../components/sortable.jsx";
 import { displayProject } from "../project-name.js";
 import { fmtPct, fmtTokens } from "../format.js";
+import { rowAction } from "../row-action.js";
 
 const pctStyle = (v, max) => ({ "--pct": Math.min(100, Math.round(((v || 0) / (max || 1)) * 100)) });
 
@@ -168,7 +169,7 @@ const DailyBreakdownTable = () => {
                   <tr
                     className="has-bar clickable"
                     style={pctStyle(r.cacheRead, maxRead)}
-                    onClick={() => toggle(r.date)}
+                    {...rowAction(() => toggle(r.date))}
                   >
                     <td className="mono">{isOpen ? "▼" : "▶"} {r.date}</td>
                     <td className={`num ${hitTone}`}>{(r.hit * 100).toFixed(1)}%</td>

@@ -5,7 +5,7 @@ use rusqlite::{params, Connection};
 use token_dashboard_core::db::{init_db, open};
 use token_dashboard_core::queries::{
     daily_model_breakdown, daily_token_breakdown, model_breakdown, overview_totals,
-    project_summary, recent_sessions,
+    project_model_usage, project_summary, recent_sessions, session_model_usage,
 };
 
 const FRESH: &str =
@@ -325,6 +325,9 @@ fn rollup_queries_match_raw_queries() {
             let a = project_summary(&db, s, u, prov).unwrap();
             let b = project_summary(&db, rs, ru, prov).unwrap();
             assert_eq!(format!("{a:?}"), format!("{b:?}"), "projects {ctx}");
+            let a = project_model_usage(&db, s, u, prov).unwrap();
+            let b = project_model_usage(&db, rs, ru, prov).unwrap();
+            assert_eq!(format!("{a:?}"), format!("{b:?}"), "project models {ctx}");
             let a = daily_token_breakdown(&db, s, u, prov).unwrap();
             let b = daily_token_breakdown(&db, rs, ru, prov).unwrap();
             assert_eq!(format!("{a:?}"), format!("{b:?}"), "daily {ctx}");
@@ -338,4 +341,63 @@ fn rollup_queries_match_raw_queries() {
             }
         }
     }
+}
+
+#[test]
+fn session_model_usage_matches_the_raw_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("t.db");
+    init_db(&db).unwrap();
+    let c = open(&db).unwrap();
+    seed(&c);
+    put(
+        &c,
+        "x1",
+        "s1",
+        "pa",
+        "assistant",
+        "2026-10-09T03:00:00Z",
+        None,
+        900,
+        "claude",
+    );
+    let ids: Vec<String> = c
+        .prepare("SELECT DISTINCT session_id FROM messages ORDER BY 1 LIMIT 2")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let got: Vec<String> = session_model_usage(&db, &refs)
+        .unwrap()
+        .iter()
+        .map(|u| {
+            format!(
+                "{} {} {} {} {} {} {}",
+                u.session_id,
+                u.model,
+                u.input_tokens,
+                u.output_tokens,
+                u.cache_read_tokens,
+                u.cache_create_5m_tokens,
+                u.cache_create_1h_tokens
+            )
+        })
+        .collect();
+    let want: Vec<String> = c
+        .prepare(
+            "SELECT session_id || ' ' || model || ' ' || SUM(input_tokens) || ' ' || \
+             SUM(output_tokens) || ' ' || SUM(cache_read_tokens) || ' ' || \
+             SUM(cache_create_5m_tokens) || ' ' || SUM(cache_create_1h_tokens) \
+             FROM messages WHERE session_id IN (?, ?) AND model IS NOT NULL \
+             GROUP BY session_id, model",
+        )
+        .unwrap()
+        .query_map(params![ids[0], ids[1]], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(want.len() > 2);
+    assert_eq!(got, want);
 }

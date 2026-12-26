@@ -40,7 +40,9 @@ export const BurnRateCard = () => {
   if (br.cap_mode === "weekly_tokens") {
     const used = br.weekly_used_tokens;
     const cap = br.weekly_cap_tokens;
-    sub = `${fmtTokensShort(used)} / ${fmtTokensShort(cap)} sonnet-eq tokens this week`;
+    sub = cap == null
+      ? "live weekly limit · at this week's rate"
+      : `${fmtTokensShort(used)} / ${fmtTokensShort(cap)} sonnet-eq tokens this week`;
     secondaryLabel = "cap reached";
   } else if (br.cap_mode === "weekly_reset") {
     sub = `subscription plan · counting down to weekly window reset`;

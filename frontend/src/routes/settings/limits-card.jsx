@@ -107,7 +107,7 @@ export const LimitsCard = ({ enabled, onChange, loaded, saving }) => {
       {oauthReady ? (
         <SettingRow
           title="Track 5h and weekly windows"
-          description="Reads live utilization from Anthropic rate-limit headers via the OAuth token your `claude` login stored. Refreshes automatically when you use Claude Code (≈10 s cadence). macOS will prompt your Keychain on the first sync — click Always Allow to make later syncs silent. Experimental: undocumented Anthropic flow, may stop working without notice."
+          description="On: this app calls Anthropic with the login that `claude` stored on this machine, and reads your live usage from the rate-limit headers of a one-token message. It does so at startup and while you use Claude Code (at most every 10 s). Off (default): no call to Anthropic, and the limits panel is hidden. macOS will prompt your Keychain on the first sync — click Always Allow to make later syncs silent. Experimental: undocumented Anthropic flow, may stop working without notice."
           checked={enabled}
           onChange={onChange}
         />

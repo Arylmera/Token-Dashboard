@@ -1,51 +1,11 @@
-#![allow(unused_imports)]
-// Auto-split from lib.rs during Phase 3 refactor.
-#![allow(clippy::module_inception)]
+use axum::{extract::State, response::Json};
+use serde::Serialize;
+use token_dashboard_core::{preferences, ScanStats};
 
-use std::convert::Infallible;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
-
-use axum::{
-    extract::{Path as AxumPath, Query, State},
-    http::StatusCode,
-    response::{
-        sse::{Event, KeepAlive, Sse},
-        IntoResponse, Json,
-    },
-    routing::{get, post},
-    Router,
-};
-use futures::stream::{Stream, StreamExt};
-use serde::{Deserialize, Serialize};
-use token_dashboard_core::sources as src;
-use token_dashboard_core::tips::{all_tips, Tip};
-use token_dashboard_core::{
-    compute_limits, cost_for,
-    limits::LimitsSnapshot,
-    list_sources, preferences,
-    queries::{
-        add_session_tag, all_tags, daily_token_breakdown, dismiss_tip, expensive_prompts,
-        first_prompts, get_plan, hourly_breakdown, model_breakdown, normalise_tag, overview_totals,
-        phase_split, project_summary, recent_sessions, remove_session_tag, session_model_usage,
-        session_tags, session_turns, set_plan, skill_breakdown, tag_aggregates, tag_session_counts,
-        tool_token_breakdown, DailyRow, ExpensivePromptRow, ModelRow, OverviewTotals, ProjectRow,
-        SessionRow, SessionTurn, SkillRow, TagRow, ToolRow,
-    },
-    scan_dir, Pricing, ScanStats, Source, Usage,
-};
-use tokio::sync::broadcast;
-use tokio_stream::wrappers::BroadcastStream;
-
-use crate::errors::{blocking, blocking_unit, ApiError};
+use crate::errors::ApiError;
 use crate::routes::LimitsSyncResponse;
-use crate::state::{AppState, RangeQs};
-use crate::util::{
-    clamp_limit, current_iso_z, days_to_ymd, deserialize_double_option, pragma_columns,
-    pragma_columns_attached, push_csv_row, round4, round6, tempfile_path, unix_compact_stamp,
-    MAX_UPLOAD_BYTES,
-};
+use crate::state::AppState;
+use crate::util::current_iso_z;
 
 pub(crate) async fn limits_sync_oauth(
     State(s): State<AppState>,
@@ -212,14 +172,14 @@ pub(crate) const ACTIVITY_SYNC_THROTTLE_SECONDS: i64 = 10;
 pub(crate) const STARTUP_SYNC_STALE_SECONDS: i64 = 300;
 
 /// Single source of truth for "should we run an OAuth limits sync right
-/// now?" — returns false when the user isn't on the OAuth source, true
-/// when there's no successful snapshot yet, otherwise compares the last
+/// now?" — returns false unless the user turned live limits on (switch on
+/// and OAuth source, neither is a default), true when there's no successful snapshot yet, otherwise compares the last
 /// snapshot's `synced_at` to `threshold_secs`. Uses SQLite's `datetime()`
 /// so callers don't need a Rust ISO parser, and reads the *snapshot's*
 /// timestamp (not `last_sync_at`) so failed attempts don't suppress the
 /// next retry.
 pub(crate) fn oauth_sync_due(db: &std::path::Path, threshold_secs: i64) -> rusqlite::Result<bool> {
-    if preferences::get_limits_source(db)? != "oauth" {
+    if !preferences::live_limits_on(db)? {
         return Ok(false);
     }
     let snap = preferences::get_limits_server_snapshot(db)?;
@@ -266,10 +226,31 @@ pub(crate) async fn maybe_activity_oauth_sync(state: AppState, stats: ScanStats)
 }
 
 /// Spawn a one-shot OAuth sync at app startup. Skipped silently when
-/// the source isn't OAuth or the snapshot is fresh enough, so users on
-/// the manual path pay nothing.
+/// live limits are off or the snapshot is fresh enough.
 pub fn spawn_startup_oauth_sync(state: AppState) {
     tokio::spawn(async move {
         run_oauth_sync_if_due(state, STARTUP_SYNC_STALE_SECONDS, "startup").await;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_sync_waits_for_the_user_to_turn_it_on() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("t.db");
+        token_dashboard_core::init_db(&db).unwrap();
+        // A new install, and an old one that only ever had the default.
+        assert!(!oauth_sync_due(&db, 10).unwrap());
+        preferences::set_limits_enabled(&db, true).unwrap();
+        assert!(!oauth_sync_due(&db, 10).unwrap());
+        // The switch in Settings stores both; an earlier choice is kept.
+        preferences::set_limits_source(&db, "oauth").unwrap();
+        assert!(oauth_sync_due(&db, 10).unwrap());
+        // Off stops the calls, whatever source is stored.
+        preferences::set_limits_enabled(&db, false).unwrap();
+        assert!(!oauth_sync_due(&db, 10).unwrap());
+    }
 }

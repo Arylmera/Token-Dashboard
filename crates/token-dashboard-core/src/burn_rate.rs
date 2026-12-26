@@ -38,13 +38,11 @@ pub struct DailySpend {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum CapMode {
-    /// Subscription plan + weekly token cap available; days are how long
-    /// until either the cap is exhausted or the window resets, whichever
-    /// comes first.
+    /// Subscription plan whose weekly cap runs out before the window resets;
+    /// days are how long until then.
     WeeklyTokens,
-    /// Subscription plan without a projectable token cap; days are how
-    /// long until the weekly window resets. Honest fallback that matches
-    /// what subscription users actually care about.
+    /// Subscription plan without a projectable token cap, or with one that
+    /// holds; days are how long until the weekly window resets.
     WeeklyReset,
     /// API plan with `budget_monthly_usd` configured.
     UsdMonthly,
@@ -71,8 +69,8 @@ pub struct BurnRate {
     pub weekly_used_tokens: Option<i64>,
     /// Subscription-only: ISO timestamp when the weekly window resets.
     pub weekly_resets_at: Option<String>,
-    /// Days until the cap is exhausted at the current burn rate, clamped
-    /// (for subscription) to days-until-reset. `None` when no cap is
+    /// Days until the cap is exhausted at the current burn rate, or (for
+    /// subscription) until the reset when that comes first. `None` when no cap is
     /// configured or the burn rate is zero.
     pub days_remaining: Option<f64>,
     /// ISO date (`YYYY-MM-DD`) the cap is projected to be exhausted.
@@ -81,22 +79,26 @@ pub struct BurnRate {
 }
 
 /// Compute the burn-rate projection from the on-disk DB at `db`.
-pub fn burn_rate<P: AsRef<Path>>(db: P, window_days: u32) -> rusqlite::Result<BurnRate> {
+pub fn burn_rate<P: AsRef<Path>>(
+    db: P,
+    window_days: u32,
+    pricing: &Pricing,
+) -> rusqlite::Result<BurnRate> {
     let db = db.as_ref();
     let conn = open_ro(db)?;
-    let pricing = Pricing::embedded();
     let plan = get_plan(db).unwrap_or_else(|_| "max".to_string());
     let budgets = preferences::get_budgets(db)?;
     let window = window_days.max(1);
 
-    let daily_series = aggregate_daily(&conn, &pricing, window)?;
+    let daily_series = aggregate_daily(&conn, pricing, window)?;
     let total_cost: f64 = daily_series.iter().map(|d| d.cost_usd).sum();
     let total_tokens: i64 = daily_series.iter().map(|d| d.tokens).sum();
     let divisor = window as f64;
     let avg_daily_cost_usd = total_cost / divisor;
     let avg_daily_tokens = ((total_tokens as f64) / divisor) as i64;
 
-    let mtd_cost_usd = mtd_cost(&conn, &pricing)?;
+    let month: String = conn.query_row("SELECT date('now', 'start of month')", [], |r| r.get(0))?;
+    let mtd_cost_usd = spend_since(&conn, pricing, &month)?;
 
     // Default outputs; both branches below fill them in when applicable.
     let mut cap_mode = CapMode::None;
@@ -116,7 +118,7 @@ pub fn burn_rate<P: AsRef<Path>>(db: P, window_days: u32) -> rusqlite::Result<Bu
     //      honest and useful.
     //   3. Fall through to USD-budget math only if no weekly info exists.
     if plan != "api" {
-        if let Ok(snap) = compute_limits(db, &pricing) {
+        if let Ok(snap) = compute_limits(db, pricing) {
             weekly_cap_tokens = snap.weekly.cap;
             weekly_used_tokens = Some(snap.weekly.used);
             weekly_resets_at = snap.weekly.resets_at.clone();
@@ -182,13 +184,19 @@ pub fn burn_rate<P: AsRef<Path>>(db: P, window_days: u32) -> rusqlite::Result<Bu
 ///    that catches "you'll throttle before the weekly reset" for users
 ///    whose plan has no hardcoded cap in `pricing.json`.
 ///
-/// Both paths clamp to days-until-reset so we never project past the
-/// window boundary, and return `None` when we don't have enough signal.
+/// Both paths return `None` when the limit holds until the reset, or when we
+/// don't have enough signal.
 fn subscription_days_remaining(
     conn: &Connection,
     weekly: &LimitWindow,
 ) -> (Option<f64>, Option<String>) {
-    let Some(anchor) = weekly.anchor.as_deref() else {
+    // A live window's anchor is its reset, so its start is a week earlier.
+    let (from, shift) = if weekly.source == "server" {
+        (weekly.resets_at.as_deref(), "-7 days")
+    } else {
+        (weekly.anchor.as_deref(), "+0 days")
+    };
+    let Some(from) = from else {
         return (None, None);
     };
     // SQLite julianday handles ISO timestamps directly. Use it everywhere
@@ -196,8 +204,8 @@ fn subscription_days_remaining(
     // (no chrono dep on core).
     let days_since_anchor: f64 = conn
         .query_row(
-            "SELECT julianday('now') - julianday(?1)",
-            params![anchor],
+            "SELECT julianday('now') - julianday(?1, ?2)",
+            params![from, shift],
             |r| r.get(0),
         )
         .unwrap_or(0.0);
@@ -250,8 +258,9 @@ fn subscription_days_remaining(
         .filter(|d| *d > 0.0);
 
     let days = match days_to_reset {
-        Some(reset) => days_to_cap.min(reset),
-        None => days_to_cap,
+        // The limit holds until the reset, so there is no "cap reached".
+        Some(reset) if days_to_cap >= reset => return (None, None),
+        _ => days_to_cap,
     };
     if !days.is_finite() || days < 0.0 {
         return (None, None);
@@ -327,7 +336,12 @@ fn aggregate_daily(
         .collect())
 }
 
-fn mtd_cost(conn: &Connection, pricing: &Pricing) -> rusqlite::Result<f64> {
+/// Priced spend from the UTC day `from` (`YYYY-MM-DD`) on.
+pub(crate) fn spend_since(
+    conn: &Connection,
+    pricing: &Pricing,
+    from: &str,
+) -> rusqlite::Result<f64> {
     let mut stmt = conn.prepare(
         "SELECT NULLIF(model, '') AS m, \
                 COALESCE(SUM(input_tokens), 0), \
@@ -337,11 +351,11 @@ fn mtd_cost(conn: &Connection, pricing: &Pricing) -> rusqlite::Result<f64> {
                 COALESCE(SUM(cache_create_1h_tokens), 0) \
          FROM usage_hourly \
          WHERE type = 'assistant' \
-           AND substr(hour, 1, 10) >= strftime('%Y-%m-01', 'now') \
+           AND hour >= ?1 \
          GROUP BY m",
     )?;
     let mut total = 0.0;
-    let rows = stmt.query_map([], |r| {
+    let rows = stmt.query_map([from], |r| {
         Ok((
             r.get::<_, Option<String>>(0)?,
             r.get::<_, i64>(1)?,
@@ -433,7 +447,7 @@ mod tests {
             );
         }
         drop(conn);
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         let expected = (1.0 / 1_000_000.0)
             * cost_for(
                 "claude-opus-4-7",
@@ -485,7 +499,7 @@ mod tests {
         set_monthly_budget(&conn, budget);
         drop(conn);
 
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         // Month-to-date counts only rows on/after the 1st of the current
         // month (see mtd_cost), so near the start of a month fewer than all
         // 5 seeded days qualify. Derive the in-month count with the same
@@ -525,7 +539,7 @@ mod tests {
         set_plan(&conn, "api");
         insert_assistant(&conn, "u1", &date_offset(-1), "claude-opus-4-7", 1_000_000);
         drop(conn);
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         assert!(br.days_remaining.is_none());
         assert!(br.projected_exhaustion_date.is_none());
         assert!(br.monthly_budget_usd.is_none());
@@ -539,7 +553,7 @@ mod tests {
         set_plan(&conn, "api");
         set_monthly_budget(&conn, 100.0);
         drop(conn);
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         assert_eq!(br.avg_daily_cost_usd, 0.0);
         assert!(br.days_remaining.is_none());
         assert_eq!(br.cap_mode, CapMode::None);
@@ -575,7 +589,7 @@ mod tests {
         }
         drop(conn);
 
-        let br = burn_rate(f.path(), 7).unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
         assert_eq!(br.plan, "max");
         // Either WeeklyTokens (if pricing has a Max cap) or None (if pricing
         // doesn't ship one for Max) — both are valid, but we should NOT
@@ -588,5 +602,78 @@ mod tests {
             assert!(br.weekly_used_tokens.unwrap_or(0) > 0);
             assert!(br.projected_exhaustion_date.is_some());
         }
+    }
+
+    /// The live headers give the reset only: half the week is gone, 80 % is
+    /// used, so the last 20 % lasts 3.5 * 0.2 / 0.8 days.
+    #[test]
+    fn live_weekly_limit_projects_from_the_start_of_its_week() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        set_plan(&conn, "max");
+        let reset: String = conn
+            .query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+84 hours')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for (k, v) in [
+            ("limits_source", "oauth"),
+            ("limits_enabled", "1"),
+            ("limits_weekly_pct_server", "0.8"),
+            ("limits_weekly_reset_at", reset.as_str()),
+        ] {
+            conn.execute("INSERT OR REPLACE INTO plan (k, v) VALUES (?1, ?2)", [k, v])
+                .unwrap();
+        }
+        drop(conn);
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyTokens);
+        let days = br.days_remaining.unwrap();
+        assert!((days - 0.875).abs() < 0.01, "days={days}");
+
+        // At 20 % the limit holds until the reset: count down to that.
+        crate::queries::open_ro(f.path())
+            .unwrap()
+            .execute(
+                "UPDATE plan SET v = '0.2' WHERE k = 'limits_weekly_pct_server'",
+                [],
+            )
+            .unwrap();
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyReset);
+        assert!((br.days_remaining.unwrap() - 3.5).abs() < 0.01);
+    }
+
+    /// The same rule with local limits: 1M of 180M tokens in half a week.
+    #[test]
+    fn local_weekly_limit_that_holds_counts_down_to_the_reset() {
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        set_plan(&conn, "max");
+        conn.execute(
+            "INSERT OR REPLACE INTO plan (k, v) VALUES \
+             ('limits_weekly_reset_at', strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+84 hours'))",
+            [],
+        )
+        .unwrap();
+        let hour_ago: String = conn
+            .query_row(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 hour')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        insert_assistant(&conn, "a", &hour_ago, "claude-sonnet-4-6", 1_000_000);
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyReset);
+        assert!((br.days_remaining.unwrap() - 3.5).abs() < 0.01);
+
+        // 150M of 180M in the same time: the cap comes first.
+        insert_assistant(&conn, "b", &hour_ago, "claude-sonnet-4-6", 149_000_000);
+        let br = burn_rate(f.path(), 7, &Pricing::embedded()).unwrap();
+        assert_eq!(br.cap_mode, CapMode::WeeklyTokens);
+        assert!((br.days_remaining.unwrap() - 0.7).abs() < 0.01);
     }
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Topbar } from "./components/topbar.jsx";
 import { Overview } from "./routes/overview.jsx";
+import { LoadErrorBanner } from "./routes/overview/banners.jsx";
 import { Budget } from "./routes/budget.jsx";
 import { Cache } from "./routes/cache.jsx";
 import { Prompts } from "./routes/prompts.jsx";
@@ -216,6 +217,7 @@ export const DirectionA = ({ initialTab, lockTab = false }) => {
         <ThemeBanner themeId={themeId} />
         <main className="a-main-area">
           <div key={effectiveTab} className="a-page-enter">
+            <LoadErrorBanner />
             <Route themeIdx={themeIdx} themeId={themeId} onPickTheme={setThemeIdx} level={level} />
           </div>
         </main>
