@@ -22,6 +22,9 @@ human-curated highlights.
   lines are all counted. Before, each line removed the calls of the line
   before it. This applies to newly read lines; rows already stored do not
   change.
+- The tool cost and model efficiency reports show the real errors, result
+  sizes and result costs; they read them on the wrong row and always showed
+  zero.
 
 ## [5.1.14] - 2026-12-25
 

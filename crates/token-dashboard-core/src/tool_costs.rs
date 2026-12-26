@@ -8,7 +8,9 @@
 //!    evenly across the siblings (rounded to call count), so a turn that
 //!    fires 5 tools attributes 1/5 of its output cost to each.
 //! 2. **Result share** — the tool's `result_tokens` come back as input on
-//!    the next turn, so we price them at the same model's input rate.
+//!    the next turn, so we price them at the same model's input rate. The
+//!    scanner stores them, and the error, on a separate `_tool_result` row
+//!    that shares the call's `(session_id, use_id)`.
 //!
 //! Both halves use the parent assistant message's model so we stay aligned
 //! with `pricing::cost_for`. MCP tool names parse out of the
@@ -74,18 +76,32 @@ pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostRepo
         sibling_counts.insert(uuid, cnt);
     }
 
-    // Only assistant messages carry a model, so the LEFT JOIN prices the rest
-    // at 0 without reading them.
+    // Size and error of each result, by the call it answers.
+    let mut result_stmt = conn.prepare(
+        "SELECT session_id, use_id, COALESCE(result_tokens, 0), COALESCE(is_error, 0) \
+         FROM tool_calls INDEXED BY idx_tools_usage \
+         WHERE timestamp >= date('now', ?1) \
+           AND tool_name = '_tool_result' AND use_id IS NOT NULL",
+    )?;
+    let results: HashMap<(String, String), (u64, u64)> = result_stmt
+        .query_map(rusqlite::params![offset], |r| {
+            Ok((
+                (r.get(0)?, r.get(1)?),
+                (r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64),
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+
     let mut stmt = conn.prepare(
         "SELECT tc.tool_name, \
                 COALESCE(tc.is_error, 0), \
                 COALESCE(tc.result_tokens, 0), \
                 m.model, \
                 COALESCE(m.output_tokens, 0), \
-                tc.message_uuid \
+                tc.message_uuid, tc.session_id, tc.use_id \
          FROM tool_calls tc INDEXED BY idx_tools_usage \
          LEFT JOIN messages m INDEXED BY idx_messages_parent ON m.uuid = tc.message_uuid AND m.type = 'assistant' \
-         WHERE tc.timestamp >= date('now', ?1)",
+         WHERE tc.timestamp >= date('now', ?1) AND tc.tool_name != '_tool_result'",
     )?;
     let rows = stmt.query_map(rusqlite::params![offset], |r| {
         Ok((
@@ -95,12 +111,19 @@ pub fn report<P: AsRef<Path>>(db: P, days: u32) -> rusqlite::Result<ToolCostRepo
             r.get::<_, Option<String>>(3)?,
             r.get::<_, i64>(4)?,
             r.get::<_, String>(5)?,
+            (r.get::<_, String>(6)?, r.get::<_, Option<String>>(7)?),
         ))
     })?;
 
     let mut tool_map: HashMap<String, ToolCost> = HashMap::new();
     for row in rows {
-        let (tool_name, is_error, result_tokens, model, parent_output, message_uuid) = row?;
+        let (tool_name, own_error, own_tokens, model, parent_output, message_uuid, key) = row?;
+        let (tokens, error) = match key {
+            (session, Some(id)) => results.get(&(session, id)).copied().unwrap_or_default(),
+            _ => (0, 0),
+        };
+        let is_error = own_error.max(error);
+        let result_tokens = own_tokens.max(tokens);
         let sibling_count = sibling_counts.get(&message_uuid).copied().unwrap_or(1);
         let siblings = sibling_count.max(1) as f64;
         let parent_cost = match model.as_deref() {
@@ -290,6 +313,33 @@ mod tests {
         .unwrap();
         assert!((row.attributed_cost_usd - expected).abs() < 1e-6);
         assert_eq!(row.result_tokens, 1_000_000);
+    }
+
+    /// The scanner writes the size and the error on a separate result row.
+    #[test]
+    fn a_call_takes_size_and_error_from_its_result_row() {
+        let f = fresh_db();
+        let c = Connection::open(f.path()).unwrap();
+        insert_assistant(&c, "m", "claude-opus-4-7", 0);
+        for (uuid, name, tokens, err) in [
+            ("m", "Bash", None, 0),
+            ("u", "_tool_result", Some(1_000_000), 1),
+        ] {
+            c.execute(
+                "INSERT INTO tool_calls (message_uuid, session_id, project_slug, tool_name, \
+                 use_id, result_tokens, is_error, timestamp) VALUES (?, 's', 'p', ?, 't1', ?, ?, ?)",
+                params![uuid, name, tokens, err, today_ts()],
+            )
+            .unwrap();
+        }
+        let r = report(f.path(), 30).unwrap();
+        assert_eq!(r.tools.len(), 1, "{:?}", r.tools);
+        let bash = &r.tools[0];
+        assert_eq!(
+            (bash.calls, bash.errors, bash.result_tokens),
+            (1, 1, 1_000_000)
+        );
+        assert!(bash.attributed_cost_usd > 0.0);
     }
 
     #[test]
