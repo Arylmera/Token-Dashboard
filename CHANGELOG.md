@@ -57,6 +57,8 @@ human-curated highlights.
 - The size and date buttons in Live > Explorer > Files sort the files, and
   each file shows its size.
 - Notes and transcripts open in the Explorer on macOS and Linux.
+- The 5h tile of the widget shows the used share. It always showed 0 %, and
+  shows a dash when no limit is known.
 
 ## [5.1.14] - 2026-12-25
 

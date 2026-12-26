@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { applyThemeClass, themeIndexFromId, themeIndexFromStorage } from "./theme.js";
+import { limitPercent } from "./format.js";
 
 // Compact always-on-top widget. Tile contents are driven by the
 // `widget_metrics` preference (see Settings → Widget tiles). The widget
@@ -410,10 +411,10 @@ const PeakHourTile = ({ peak }) => {
 
 const FiveHourLimitTile = ({ limits }) => {
   const five = limits && limits.five_hour;
-  if (!five) {
+  const pct = limitPercent(five);
+  if (pct == null) {
     return <Tile label="5h limit" value="—" sub="not synced" />;
   }
-  const pct = Math.max(0, Math.min(100, Number(five.percent_used) || 0));
   const tone = pct >= 90 ? "bad" : pct >= 75 ? "warn" : "good";
   return (
     <div className={`td-w-kpi td-w-kpi-bar tone-${tone}`}>
