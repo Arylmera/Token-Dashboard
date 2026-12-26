@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::{extract::State, response::Json};
 use serde::Serialize;
-use token_dashboard_core::{scan_dir, ScanStats};
+use token_dashboard_core::{budget_alerts::AlertResult, scan_dir, ScanStats};
 
 use crate::errors::ApiError;
 use crate::state::AppState;
@@ -130,51 +130,56 @@ pub(crate) async fn run_scan_and_broadcast(
     Ok(stats)
 }
 
+/// One event per window with newly crossed thresholds; false when nobody listens.
+fn send_alerts(s: &AppState, r: &AlertResult) -> bool {
+    let mut events = Vec::new();
+    if !r.newly_crossed.is_empty() {
+        events.push(serde_json::json!({
+            "type": "budget_alert",
+            "window": "monthly",
+            "mtd_cost_usd": r.mtd_cost_usd,
+            "monthly_budget_usd": r.monthly_budget_usd,
+            "percent": r.percent,
+            "newly_crossed": r.newly_crossed,
+            "month": r.month,
+        }));
+    }
+    if !r.newly_crossed_weekly.is_empty() {
+        events.push(serde_json::json!({
+            "type": "budget_alert",
+            "window": "weekly",
+            "plan": r.plan,
+            "percent": r.weekly_percent,
+            "resets_at": r.weekly_resets_at,
+            "newly_crossed": r.newly_crossed_weekly,
+        }));
+    }
+    if !r.newly_crossed_5h.is_empty() {
+        events.push(serde_json::json!({
+            "type": "budget_alert",
+            "window": "five_hour",
+            "plan": r.plan,
+            "percent": r.five_hour_percent,
+            "resets_at": r.five_hour_resets_at,
+            "newly_crossed": r.newly_crossed_5h,
+        }));
+    }
+    events.into_iter().all(|e| s.events.send(e).is_ok())
+}
+
 /// Budget alerts, then the limits refresh, after a scan that succeeded.
 async fn after_scan(s: AppState, stats: ScanStats) {
     // Best-effort budget-threshold check. Failure must not abort the scan path.
-    // `check` persists the fired state internally so subsequent calls won't re-fire
-    // already-crossed thresholds within the same month.
+    // `check` stores a threshold as fired once its event is on the bus, so later
+    // calls won't re-fire it within the same window.
     // SQLite work, so it stays off the async workers like the scan itself.
-    let db = s.db_path.clone();
-    let base = s.pricing.clone();
-    let check = tokio::task::spawn_blocking(move || {
-        let pricing = token_dashboard_core::pricing::effective(db.as_ref(), &base)?;
-        token_dashboard_core::budget_alerts::check(db.as_ref(), &pricing)
-    });
-    if let Ok(Ok(result)) = check.await {
-        if !result.newly_crossed.is_empty() {
-            let _ = s.events.send(serde_json::json!({
-                "type": "budget_alert",
-                "window": "monthly",
-                "mtd_cost_usd": result.mtd_cost_usd,
-                "monthly_budget_usd": result.monthly_budget_usd,
-                "percent": result.percent,
-                "newly_crossed": result.newly_crossed,
-                "month": result.month,
-            }));
-        }
-        if !result.newly_crossed_weekly.is_empty() {
-            let _ = s.events.send(serde_json::json!({
-                "type": "budget_alert",
-                "window": "weekly",
-                "plan": result.plan,
-                "percent": result.weekly_percent,
-                "resets_at": result.weekly_resets_at,
-                "newly_crossed": result.newly_crossed_weekly,
-            }));
-        }
-        if !result.newly_crossed_5h.is_empty() {
-            let _ = s.events.send(serde_json::json!({
-                "type": "budget_alert",
-                "window": "five_hour",
-                "plan": result.plan,
-                "percent": result.five_hour_percent,
-                "resets_at": result.five_hour_resets_at,
-                "newly_crossed": result.newly_crossed_5h,
-            }));
-        }
-    }
+    let state = s.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let db = state.db_path.as_ref();
+        let pricing = token_dashboard_core::pricing::effective(db, &state.pricing)?;
+        token_dashboard_core::budget_alerts::check(db, &pricing, |r| send_alerts(&state, r))
+    })
+    .await;
     // When the OAuth limits source is active, piggy-back on the
     // activity signal from the scan to refresh the rate-limit headers
     // — but throttle so a chatty session doesn't burn a Haiku token

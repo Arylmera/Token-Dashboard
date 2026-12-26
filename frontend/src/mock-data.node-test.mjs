@@ -373,3 +373,16 @@ test("a pull from another machine refreshes the page when it stored rows", async
   assert.deepEqual(data().tools.map((t) => t.name), ["Grep"]);
   assert.ok(calls.some((u) => u.startsWith("/api/overview")));
 });
+
+test("a budget alert stays on the page after the server recorded it", async () => {
+  const { sources, data } = await boot({
+    "/api/budget-alerts": { subscription_mode: false, percent: 81, newly_crossed: [] },
+  });
+  const send = async (name, payload) => { sources[0].emit(name, payload); await settle(); };
+  await send("scan_complete", { messages: 1 });
+  await send("budget_alert", { window: "monthly", newly_crossed: [50, 80] });
+  await send("preferences");
+  assert.deepEqual(data().budgetAlerts, { subscription_mode: false, percent: 81, newly_crossed: [50, 80] });
+  await send("scan_complete", { messages: 1 });
+  assert.deepEqual(data().budgetAlerts.newly_crossed, []);
+});

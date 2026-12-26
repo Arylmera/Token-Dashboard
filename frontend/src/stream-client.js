@@ -81,6 +81,7 @@ export function createStream({ onHello, onEvent, reload }) {
       "scan_complete",
       "remote_sync_complete",
       "scan_error",
+      "budget_alert",
       "preferences",
       "plan",
       "sources",

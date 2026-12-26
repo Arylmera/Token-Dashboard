@@ -22,7 +22,7 @@ pub(crate) async fn budget_alerts_handler(
 ) -> Result<Json<token_dashboard_core::budget_alerts::AlertResult>, ApiError> {
     let path = s.db_path.clone();
     let pricing = s.prices().await?;
-    blocking(move || token_dashboard_core::budget_alerts::check(path.as_ref(), &pricing)).await
+    blocking(move || token_dashboard_core::budget_alerts::status(path.as_ref(), &pricing)).await
 }
 
 pub(crate) async fn budget_alerts_config_get(
@@ -45,9 +45,8 @@ pub(crate) async fn budget_alerts_config_post(
     Json(body): Json<BudgetAlertsConfigBody>,
 ) -> Result<Json<token_dashboard_core::budget_alerts::AlertsConfig>, ApiError> {
     let path = s.db_path.clone();
-    blocking(
-        move || -> rusqlite::Result<token_dashboard_core::budget_alerts::AlertsConfig> {
-            let mut cfg = token_dashboard_core::budget_alerts::get_config(path.as_ref())?;
+    blocking(move || {
+        token_dashboard_core::budget_alerts::update_config(path.as_ref(), |cfg| {
             if let Some(t) = body.thresholds {
                 cfg.thresholds = t;
                 cfg.thresholds.sort();
@@ -58,10 +57,8 @@ pub(crate) async fn budget_alerts_config_post(
                 cfg.muted.sort();
                 cfg.muted.dedup();
             }
-            token_dashboard_core::budget_alerts::set_config(path.as_ref(), &cfg)?;
-            Ok(cfg)
-        },
-    )
+        })
+    })
     .await
 }
 

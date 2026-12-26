@@ -13,10 +13,11 @@
 //!   opens. Monthly USD alerts are suppressed.
 //!
 //! Mutes are honoured immediately and apply across all three windows.
-//! The OS-notification side is wired through the SSE bus in `scan.rs`;
-//! the in-app banner reads `newly_crossed*` from `/api/budget-alerts`.
+//! Only the scan path calls [`check`], which sends the alert and then records
+//! it. `/api/budget-alerts` reads [`status`], which records nothing.
 
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -120,6 +121,25 @@ pub fn get_config<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertsConfig> {
     }
 }
 
+/// Held from reading the config to writing it back: two checks, or a check and
+/// a settings change, would otherwise undo each other.
+fn lock_config() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Change the persisted config in one step.
+pub fn update_config<P: AsRef<Path>>(
+    db: P,
+    change: impl FnOnce(&mut AlertsConfig),
+) -> rusqlite::Result<AlertsConfig> {
+    let _guard = lock_config();
+    let mut cfg = get_config(db.as_ref())?;
+    change(&mut cfg);
+    set_config(db, &cfg)?;
+    Ok(cfg)
+}
+
 /// Persist the alerts config.
 pub fn set_config<P: AsRef<Path>>(db: P, cfg: &AlertsConfig) -> rusqlite::Result<()> {
     let c = open_ro(db)?;
@@ -131,11 +151,38 @@ pub fn set_config<P: AsRef<Path>>(db: P, cfg: &AlertsConfig) -> rusqlite::Result
     Ok(())
 }
 
-/// Check whichever alert regime is active for the current plan, flag any
-/// newly-crossed thresholds, and persist updated state so each threshold
-/// fires at most once per window. See module docs for the two regimes.
-pub fn check<P: AsRef<Path>>(db: P, pricing: &Pricing) -> rusqlite::Result<AlertResult> {
+/// Usage against the thresholds, newly crossed ones included. Read only.
+pub fn status<P: AsRef<Path>>(db: P, pricing: &Pricing) -> rusqlite::Result<AlertResult> {
+    Ok(evaluate(db.as_ref(), pricing)?.0)
+}
+
+/// Check the thresholds and `send` the newly crossed ones. The new state is
+/// stored only when `send` returns true, so that each threshold fires once per
+/// window and an alert that reached nobody is tried again at the next check.
+/// `send` is not called when nothing was crossed.
+pub fn check<P: AsRef<Path>>(
+    db: P,
+    pricing: &Pricing,
+    send: impl FnOnce(&AlertResult) -> bool,
+) -> rusqlite::Result<AlertResult> {
     let db = db.as_ref();
+    let _guard = lock_config();
+    let (result, changed) = evaluate(db, pricing)?;
+    let crossed = [
+        &result.newly_crossed,
+        &result.newly_crossed_weekly,
+        &result.newly_crossed_5h,
+    ];
+    let done = crossed.iter().all(|c| c.is_empty()) || send(&result);
+    if let (true, Some(cfg)) = (done, changed) {
+        set_config(db, &cfg)?;
+    }
+    Ok(result)
+}
+
+/// Evaluate whichever alert regime is active for the current plan. See module
+/// docs for the two regimes. Returns the config to store when it changed.
+fn evaluate(db: &Path, pricing: &Pricing) -> rusqlite::Result<(AlertResult, Option<AlertsConfig>)> {
     let conn = open_ro(db)?;
     let mut cfg = get_config(db)?;
     let plan = get_plan(db).unwrap_or_else(|_| "api".to_string());
@@ -235,11 +282,7 @@ pub fn check<P: AsRef<Path>>(db: P, pricing: &Pricing) -> rusqlite::Result<Alert
         dirty = true;
     }
 
-    if dirty {
-        set_config(db, &cfg)?;
-    }
-
-    Ok(AlertResult {
+    let result = AlertResult {
         plan,
         subscription_mode,
         thresholds: cfg.thresholds.clone(),
@@ -258,7 +301,8 @@ pub fn check<P: AsRef<Path>>(db: P, pricing: &Pricing) -> rusqlite::Result<Alert
         five_hour_resets_at,
         newly_crossed_5h,
         fired_this_5h: cfg.state.five_hour_fired.clone(),
-    })
+    };
+    Ok((result, dirty.then_some(cfg)))
 }
 
 /// Mutable view over one window's persisted state. Lets `evaluate_window`
@@ -404,6 +448,41 @@ mod tests {
         .unwrap();
     }
 
+    /// A page refresh, or a send that reached nobody, must not use up an alert.
+    #[test]
+    fn a_threshold_is_recorded_only_after_it_was_sent() {
+        let f = fresh_db();
+        let conn = rusqlite::Connection::open(f.path()).unwrap();
+        crate::preferences::set_budget(f.path(), "budget_monthly_usd", Some(0.01)).unwrap();
+        conn.execute(
+            "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, model, output_tokens) \
+             VALUES ('m', 's', 'p', 'assistant', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 'claude-opus-4-7', 1000000)",
+            [],
+        )
+        .unwrap();
+        let p = Pricing::embedded();
+        let all = vec![50, 80, 100];
+        assert_eq!(status(f.path(), &p).unwrap().newly_crossed, all);
+        assert_eq!(check(f.path(), &p, |_| false).unwrap().newly_crossed, all);
+        // Two scans that end together: one alert.
+        let sent = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    check(f.path(), &p, |r| {
+                        assert_eq!(r.newly_crossed, all);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        true
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        assert_eq!(sent.into_inner(), 1);
+        assert!(status(f.path(), &p).unwrap().newly_crossed.is_empty());
+    }
+
     #[test]
     fn defaults_to_50_80_100_when_unconfigured() {
         let f = fresh_db();
@@ -419,7 +498,7 @@ mod tests {
         let conn = Connection::open(f.path()).unwrap();
         insert_assistant(&conn, "u1", "claude-opus-4-7", 10_000_000);
         drop(conn);
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r.percent, 0.0);
         assert!(r.newly_crossed.is_empty());
         assert!(r.monthly_budget_usd.is_none());
@@ -445,7 +524,7 @@ mod tests {
         set_monthly_budget(&conn, per_m * 5.0); // 10M output spent on a budget of 5M output → 200%
         drop(conn);
 
-        let r1 = check(f.path(), &Pricing::embedded()).unwrap();
+        let r1 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(
             r1.newly_crossed,
             vec![50, 80, 100],
@@ -453,7 +532,7 @@ mod tests {
         );
         assert!(r1.percent >= 100.0, "percent={}", r1.percent);
 
-        let r2 = check(f.path(), &Pricing::embedded()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(
             r2.newly_crossed.is_empty(),
             "second check should re-fire none"
@@ -483,7 +562,7 @@ mod tests {
         cfg.muted = vec![80];
         set_config(f.path(), &cfg).unwrap();
 
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(!r.newly_crossed.contains(&80));
         assert!(r.newly_crossed.contains(&50));
         assert!(r.newly_crossed.contains(&100));
@@ -526,7 +605,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(r.subscription_mode);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
         assert_eq!(r.newly_crossed_5h, vec![50]);
@@ -534,7 +613,7 @@ mod tests {
         assert!(r.newly_crossed.is_empty());
 
         // Second call doesn't re-fire.
-        let r2 = check(f.path(), &Pricing::embedded()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(r2.newly_crossed_weekly.is_empty());
         assert!(r2.newly_crossed_5h.is_empty());
     }
@@ -564,24 +643,24 @@ mod tests {
         }
         local_usage(&conn, "a", 280, 10);
         local_usage(&conn, "b", 100, 850);
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r.newly_crossed_5h, vec![50, 80]);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
         // The oldest message leaves the window: its reset moves, nothing else.
         conn.execute("DELETE FROM messages WHERE uuid = 'a'", [])
             .unwrap();
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(r.newly_crossed_5h.is_empty(), "{:?}", r.newly_crossed_5h);
         // Usage falls, then climbs again: that is worth a new alert.
         conn.execute("UPDATE messages SET output_tokens = 60", [])
             .unwrap();
-        assert!(check(f.path(), &Pricing::embedded())
+        assert!(check(f.path(), &Pricing::embedded(), |_| true)
             .unwrap()
             .newly_crossed_weekly
             .is_empty());
         conn.execute("UPDATE messages SET output_tokens = 900", [])
             .unwrap();
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r.newly_crossed_5h, vec![50, 80]);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
         // An idle 5h window counts as a fall too.
@@ -591,14 +670,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            check(f.path(), &Pricing::embedded())
+            check(f.path(), &Pricing::embedded(), |_| true)
                 .unwrap()
                 .five_hour_percent,
             None
         );
         local_usage(&conn, "c", 1, 850);
         assert_eq!(
-            check(f.path(), &Pricing::embedded())
+            check(f.path(), &Pricing::embedded(), |_| true)
                 .unwrap()
                 .newly_crossed_5h,
             vec![50, 80]
@@ -631,7 +710,7 @@ mod tests {
         crate::preferences::set_limit_cap_override(f.path(), "limits_5h_cap_override", Some(1000))
             .unwrap();
 
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert!(r.subscription_mode);
         assert_eq!(r.five_hour_percent, Some(60.0));
         assert_eq!(r.newly_crossed_5h, vec![50]);
@@ -652,7 +731,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let r1 = check(f.path(), &Pricing::embedded()).unwrap();
+        let r1 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r1.newly_crossed_weekly, vec![50, 80]);
 
         // Roll the weekly window — fired list should clear.
@@ -663,7 +742,7 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let r2 = check(f.path(), &Pricing::embedded()).unwrap();
+        let r2 = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_eq!(r2.newly_crossed_weekly, vec![50, 80]);
     }
 
@@ -697,7 +776,7 @@ mod tests {
         set_monthly_budget(&conn, per_m * 5.0);
         drop(conn);
 
-        let r = check(f.path(), &Pricing::embedded()).unwrap();
+        let r = check(f.path(), &Pricing::embedded(), |_| true).unwrap();
         assert_ne!(r.month, "2020-01");
         // Fresh month → fired list reset, so all thresholds re-fire.
         assert_eq!(r.newly_crossed, vec![50, 80, 100]);

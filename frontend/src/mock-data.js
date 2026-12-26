@@ -310,6 +310,17 @@ const buildPeakHour = (hourlyRaw) => {
   return { hour: ts.getHours(), cost: bestCost };
 };
 
+// The endpoint's figures, with the thresholds of alerts just sent put back.
+const buildBudgetAlerts = (status, { monthly, weekly, five_hour }) => {
+  if (!status) return null;
+  return {
+    ...status,
+    ...(monthly && { newly_crossed: monthly.newly_crossed }),
+    ...(weekly && { newly_crossed_weekly: weekly.newly_crossed }),
+    ...(five_hour && { newly_crossed_5h: five_hour.newly_crossed }),
+  };
+};
+
 const buildBurn = (hourly, weekCost) => {
   const lastHour = hourly[hourly.length - 1] || 0;
   const weeklyAvg = (weekCost / 7 / 24) || 0;
@@ -373,7 +384,7 @@ export function buildMockData(c, { range, plusKey, loading }) {
     peakHour:      buildPeakHour(c.hourlyRaw || []),
     cacheStats:    c.cacheStats || { days: [], avg_7d: 0, avg_30d: 0 },
     burnRate:      c.burnRate || null,
-    budgetAlerts:  c.budgetAlerts || null,
+    budgetAlerts:  buildBudgetAlerts(c.budgetAlerts, c.crossed || {}),
     toolCosts:     c.toolCosts || { tools: [], mcp_servers: [], total_cost_usd: 0, days: 30 },
     anomalies:     Array.isArray(c.anomalies) ? c.anomalies : [],
     scanError:     c.scanError || null,

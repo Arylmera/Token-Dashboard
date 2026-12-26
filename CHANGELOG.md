@@ -44,6 +44,9 @@ human-curated highlights.
   times too many.
 - Wasted prompts finds the answer of nearly every long prompt, with the same
   pairing as the expensive prompts report. It matched about one in ten.
+- Budget alerts are no longer lost or sent twice. Opening the page does not
+  use up an alert, two scans that end together send it once, and an alert that
+  nobody received is tried again after the next scan.
 
 ## [5.1.14] - 2026-12-25
 

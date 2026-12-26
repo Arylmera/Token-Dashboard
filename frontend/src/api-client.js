@@ -328,6 +328,7 @@ function _onPayload(payload) {
     case "scan_complete":
       // Fresh transcripts → everything in the dashboard view may have moved.
       _markFresh();
+      _cache.crossed = {};
       // Pass the full payload (sessions/projects/days/models hints) so
       // pickEntries can route the refetch to the right registry slots —
       // notably the "days"-triggered overviewToday/overviewYday/daily/
@@ -340,6 +341,12 @@ function _onPayload(payload) {
       if (payload.messages_inserted || payload.tool_calls_inserted) {
         loadAll().catch((e) => console.warn("loadAll remote sync", e));
       }
+      break;
+    case "budget_alert":
+      // The server records a sent alert as done, so the endpoint may not name
+      // it any more. Shown until the next scan with new messages.
+      _cache.crossed = { ..._cache.crossed, [payload.window]: payload };
+      _rebuildMockData(currentRange);
       break;
     case "scan_error":
       // `message: null` means scanning recovered. Kept out of the fetch
