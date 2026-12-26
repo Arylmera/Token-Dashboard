@@ -289,3 +289,36 @@ fn a_partial_copy_does_not_replace_the_last_line() {
         );
     }
 }
+
+/// A forked session repeats the lines of its parent, with the same uuids and
+/// another session id. Its calls count once, however often the files are read.
+#[test]
+fn a_forked_transcript_does_not_double_the_calls() {
+    let fx = setup();
+    for session in ["s1", "s2"] {
+        let lines: Vec<Value> = (1..=3)
+            .map(|i| {
+                let ts = format!("2026-04-10T00:00:0{i}Z");
+                let mut line = assistant_with_tool_use(&format!("a{i}"), "msg-a", &ts, i * 10);
+                line["sessionId"] = json!(session);
+                line["message"]["content"][0]["id"] = json!(format!("tu{i}"));
+                line
+            })
+            .collect();
+        write_jsonl(&fx.proj_dir.join(format!("{session}.jsonl")), &lines);
+    }
+    for _ in 0..3 {
+        scan_dir(&fx.proj_root, &fx.db).unwrap();
+        let c = Connection::open(&fx.db).unwrap();
+        let got: (i64, i64, i64, i64) = c
+            .query_row(
+                "SELECT COUNT(*), SUM(output_tokens), SUM(json_array_length(tool_calls_json)), \
+                        (SELECT COUNT(*) FROM tool_calls) FROM messages",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(got, (1, 30, 3, 3));
+        c.execute("DELETE FROM files", []).unwrap();
+    }
+}

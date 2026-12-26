@@ -57,7 +57,7 @@ const DELETE_UNNAMED_TOOLS: &str = "DELETE FROM tool_calls WHERE message_uuid=? 
 const DELETE_TOOL: &str = "DELETE FROM tool_calls WHERE message_uuid=? AND use_id=?";
 
 /// The stored line of an answer that is later than the given one.
-const LATER_LINE: &str = "SELECT uuid FROM messages \
+const LATER_LINE: &str = "SELECT uuid, project_slug FROM messages \
     WHERE session_id = ?1 AND message_id = ?2 AND uuid != ?3 \
       AND (timestamp, output_tokens) > (?4, ?5) \
     ORDER BY timestamp DESC, output_tokens DESC LIMIT 1";
@@ -205,14 +205,14 @@ fn ingest_record(
     // A line that is read again, or from a partial copy of the file, can be
     // older than the stored one. That one stays, with the calls of this line.
     if let Some(mid) = message_id.as_deref() {
-        let last: Option<String> = conn
+        let last: Option<(String, String)> = conn
             .prepare_cached(LATER_LINE)?
             .query_row(
                 params![session_id, mid, uuid, timestamp, output_tokens],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        if let Some(last) = last {
+        if let Some((last, last_project)) = last {
             evict_prior_snapshots(conn, &session_id, mid, &last)?;
             let tool_count = tools.len() as u64;
             for (tool_name, target, use_id, result_tokens, is_error) in tools {
@@ -229,7 +229,7 @@ fn ingest_record(
                 conn.prepare_cached(INSERT_TOOL)?.execute(named_params! {
                     ":message_uuid": last,
                     ":session_id": session_id,
-                    ":project_slug": project_slug,
+                    ":project_slug": last_project,
                     ":tool_name": tool_name,
                     ":target": target,
                     ":use_id": use_id,
@@ -357,6 +357,12 @@ pub fn evict_prior_snapshots(
         .collect::<rusqlite::Result<_>>()?;
     for uuid in &uuids {
         conn.prepare_cached(DELETE_UNNAMED_TOOLS)?.execute([uuid])?;
+        // A forked session repeats lines, so the last one can have the calls.
+        conn.prepare_cached(
+            "DELETE FROM tool_calls WHERE message_uuid=? AND use_id IN \
+             (SELECT use_id FROM tool_calls WHERE message_uuid=?)",
+        )?
+        .execute([keep_uuid, uuid])?;
         conn.prepare_cached("UPDATE tool_calls SET message_uuid=? WHERE message_uuid=?")?
             .execute([keep_uuid, uuid])?;
         conn.prepare_cached("DELETE FROM messages WHERE uuid=?")?
