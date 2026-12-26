@@ -523,9 +523,9 @@ export const Sessions = () => {
   const [revision, setRevision] = useState(0);
   const sessions = D.sessions || [];
   const allTags = D.tags || [];
-  const [selectedId, setSelectedId] = useState(
-    () => sessionIdFromHash() || (sessions[0] ? sessions[0].fullId : null),
-  );
+  const [selectedId, setSelectedId] = useState(sessionIdFromHash);
+  // No session asked for: open the first one, once the list has loaded.
+  if (!selectedId && sessions[0]) setSelectedId(sessions[0].fullId);
   const [query, setQuery] = useState("");
   const [tagFilter, setTagFilter] = useState(() => {
     // The Tags page stashes a tag here before navigating to /sessions
