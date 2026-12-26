@@ -157,14 +157,12 @@ fn compute_limits_from_server<P: AsRef<Path>>(db: P) -> rusqlite::Result<LimitsS
     let plan = queries::get_plan(db.as_ref())?;
     let snap = preferences::get_limits_server_snapshot(db.as_ref())?;
     let conn = rusqlite::Connection::open(db.as_ref())?;
-    let reset_5h = drop_if_past(
-        &conn,
-        preferences::get_limit_reset_at(db.as_ref(), "limits_five_hour_reset_at")?,
-    )?;
-    let reset_wk = drop_if_past(
-        &conn,
-        preferences::get_limit_reset_at(db.as_ref(), "limits_weekly_reset_at")?,
-    )?;
+    let window = |key: &str, util: Option<f64>| -> rusqlite::Result<LimitWindow> {
+        let reset = preferences::get_limit_reset_at(db.as_ref(), key)?;
+        let elapsed = elapsed_since_sync(&conn, reset.as_deref(), snap.synced_at.as_deref())?;
+        let util = if elapsed { None } else { util };
+        Ok(server_window(util, drop_if_past(&conn, reset)?))
+    };
     Ok(LimitsSnapshot {
         plan,
         meta: LimitsMetaOut {
@@ -173,9 +171,25 @@ fn compute_limits_from_server<P: AsRef<Path>>(db: P) -> rusqlite::Result<LimitsS
                 "Live values from Anthropic rate-limit headers (Claude subscription).".into(),
             ),
         },
-        five_hour: server_window(snap.five_hour_utilization, reset_5h),
-        weekly: server_window(snap.weekly_utilization, reset_wk),
+        five_hour: window("limits_five_hour_reset_at", snap.five_hour_utilization)?,
+        weekly: window("limits_weekly_reset_at", snap.weekly_utilization)?,
     })
+}
+
+/// True when the window that the snapshot describes has ended since the sync,
+/// so its utilization says nothing about the current one. A snapshot newer
+/// than the stamp is fresh: Anthropic just sent no new reset with it.
+fn elapsed_since_sync(
+    conn: &rusqlite::Connection,
+    resets_at: Option<&str>,
+    synced_at: Option<&str>,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COALESCE(datetime(?1) <= datetime('now') \
+                AND COALESCE(datetime(?2) <= datetime(?1), 1), 0)",
+        params![resets_at, synced_at],
+        |row| row.get(0),
+    )
 }
 
 /// Treat any reset stamp that is already in the past as absent. The OAuth
@@ -253,6 +267,19 @@ fn resolve_5h_window(
         .flatten();
     match first {
         Some(t) => {
+            // Work in the 5 hours before `t`: the real window opened earlier
+            // and `t` is only the oldest message still in reach. Its reset
+            // would stay a moment ahead of now for as long as work goes on.
+            let sliding: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM messages INDEXED BY idx_messages_usage \
+                 WHERE type='assistant' AND timestamp < ?1 \
+                   AND timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', ?1, '-5 hours'))",
+                params![t],
+                |row| row.get(0),
+            )?;
+            if sliding {
+                return Ok((Some(t), None));
+            }
             let resets: String = conn.query_row(
                 "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ?, '+5 hours')",
                 params![t],
@@ -443,6 +470,11 @@ mod tests {
         insert_assistant(&conn, &ago(&conn, "-2 hours"), "claude-sonnet-4-6", 0, 7, 0);
         let snap = compute_limits(f.path(), &pricing).unwrap();
         assert_eq!(snap.five_hour.used, 7);
+        // Work went on before this window: its start, so its end, is unknown.
+        assert_eq!(snap.five_hour.resets_at, None);
+        conn.execute("DELETE FROM messages WHERE output_tokens <> 7", [])
+            .unwrap();
+        let snap = compute_limits(f.path(), &pricing).unwrap();
         // With a zone, or the browser reads it as local time.
         assert!(snap.five_hour.resets_at.unwrap().ends_with('Z'));
     }
@@ -571,6 +603,37 @@ mod tests {
             snap.meta.last_verified.as_deref(),
             Some("2026-05-13T12:00:00Z")
         );
+    }
+
+    #[test]
+    fn server_values_of_an_elapsed_window_are_dropped() {
+        // Live limits were off for days: nothing refreshed the snapshot.
+        let f = fresh_db();
+        let conn = Connection::open(f.path()).unwrap();
+        preferences::set_limits_source(f.path(), "oauth").unwrap();
+        preferences::set_limits_enabled(f.path(), true).unwrap();
+        for (k, v) in [
+            ("limits_5h_pct_server", "0.85".to_string()),
+            ("limits_weekly_pct_server", "0.93".to_string()),
+            ("limits_server_synced_at", ago(&conn, "-10 days")),
+            ("limits_five_hour_reset_at", ago(&conn, "-9 days")),
+            ("limits_weekly_reset_at", ago(&conn, "-8 days")),
+        ] {
+            conn.execute("INSERT OR REPLACE INTO plan (k, v) VALUES (?, ?)", [k, &v])
+                .unwrap();
+        }
+        let pricing = Pricing::embedded();
+        let snap = compute_limits(f.path(), &pricing).unwrap();
+        assert_eq!(snap.five_hour.anchor, None);
+        assert_eq!((snap.weekly.anchor, snap.weekly.pct_used), (None, 0.0));
+        // Synced after that reset: Anthropic sent no new stamp, the value is fresh.
+        conn.execute(
+            "UPDATE plan SET v = ? WHERE k = 'limits_server_synced_at'",
+            [ago(&conn, "-1 minutes")],
+        )
+        .unwrap();
+        let snap = compute_limits(f.path(), &pricing).unwrap();
+        assert_eq!(snap.weekly.pct_used, 0.93);
     }
 
     #[test]

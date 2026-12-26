@@ -196,9 +196,11 @@ pub fn check<P: AsRef<Path>>(db: P) -> rusqlite::Result<AlertResult> {
             );
         }
 
-        if limits.five_hour.anchor.is_some() {
+        // An idle local window is 0 % used, which re-arms its thresholds.
+        let active = limits.five_hour.anchor.is_some();
+        if active || window_key(&limits.five_hour) == ROLLING {
             let pct = util_to_percent(limits.five_hour.pct_used);
-            five_hour_percent = Some(pct);
+            five_hour_percent = active.then_some(pct);
             five_hour_resets_at = limits.five_hour.resets_at.clone();
             evaluate_window(
                 &mut WindowState {
@@ -580,6 +582,15 @@ mod tests {
         let r = check(f.path()).unwrap();
         assert_eq!(r.newly_crossed_5h, vec![50, 80]);
         assert_eq!(r.newly_crossed_weekly, vec![50, 80]);
+        // An idle 5h window counts as a fall too.
+        conn.execute(
+            "UPDATE messages SET timestamp = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-9 hours')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(check(f.path()).unwrap().five_hour_percent, None);
+        local_usage(&conn, "c", 1, 850);
+        assert_eq!(check(f.path()).unwrap().newly_crossed_5h, vec![50, 80]);
     }
 
     #[test]
