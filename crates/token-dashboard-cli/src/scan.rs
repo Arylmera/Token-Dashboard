@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::{extract::State, response::Json};
 use serde::Serialize;
-use token_dashboard_core::{budget_alerts::AlertResult, scan_dir, ScanStats};
+use token_dashboard_core::{budget_alerts::AlertResult, scan_dir, ScanStats, Unread};
 
 use crate::errors::ApiError;
 use crate::state::AppState;
@@ -21,6 +21,7 @@ pub(crate) struct ScanResponse {
     pub(crate) models: Vec<String>,
     pub(crate) min_ts: Option<String>,
     pub(crate) max_ts: Option<String>,
+    pub(crate) unread: Vec<Unread>,
 }
 
 impl From<ScanStats> for ScanResponse {
@@ -35,6 +36,7 @@ impl From<ScanStats> for ScanResponse {
             models: s.models,
             min_ts: s.min_ts,
             max_ts: s.max_ts,
+            unread: s.unread,
         }
     }
 }
@@ -46,33 +48,56 @@ pub(crate) async fn scan(State(s): State<AppState>) -> Result<Json<ScanResponse>
     Ok(Json(stats.into()))
 }
 
+/// Names shown in the message; the rest is a number.
+const UNREAD_NAMED: usize = 3;
+
+/// What the page says about the transcripts that a scan skipped.
+fn unread_message(unread: &[Unread]) -> Option<String> {
+    let mut names: Vec<String> = unread
+        .iter()
+        .map(|u| format!("{} ({})", u.path.display(), u.error))
+        .collect();
+    // The order of a scan is not fixed, and a new text is a new message.
+    names.sort();
+    let (count, plural) = match names.len() {
+        0 => return None,
+        1 => (1, ""),
+        n => (n, "s"),
+    };
+    names.truncate(UNREAD_NAMED);
+    if count > UNREAD_NAMED {
+        names.push(format!("and {} more", count - UNREAD_NAMED));
+    }
+    Some(format!(
+        "{count} transcript{plural} could not be read; the next scan tries again: {}",
+        names.join(", ")
+    ))
+}
+
 /// Track whether scanning is healthy and publish the transitions, so a
 /// failing scan reaches the user instead of only the log. Scans are
 /// unattended: without this the dashboard keeps serving whatever it
 /// ingested last, looking merely quiet rather than broken. Only edges
 /// are published (`message` set on breakage, `null` on recovery) — a
-/// scan that keeps failing every tick shouldn't spam the bus.
+/// scan that keeps failing every tick shouldn't spam the bus. A scan that
+/// skipped transcripts counts as broken here, and its rows are stored.
 async fn publish_scan_health(
     s: &AppState,
     outcome: Result<ScanStats, String>,
 ) -> Result<ScanStats, String> {
+    let error = match &outcome {
+        Ok(stats) => unread_message(&stats.unread),
+        Err(e) => Some(e.clone()),
+    };
     let mut last = s.scan_error.lock().await;
-    match &outcome {
-        Ok(_) => {
-            if last.take().is_some() {
-                let _ = s
-                    .events
-                    .send(serde_json::json!({"type": "scan_error", "message": null}));
-            }
+    if *last != error {
+        if let (Ok(_), Some(e)) = (&outcome, &error) {
+            tracing::warn!("{e}");
         }
-        Err(e) => {
-            if last.as_deref() != Some(e.as_str()) {
-                *last = Some(e.clone());
-                let _ = s
-                    .events
-                    .send(serde_json::json!({"type": "scan_error", "message": e}));
-            }
-        }
+        let _ = s
+            .events
+            .send(serde_json::json!({"type": "scan_error", "message": error}));
+        *last = error;
     }
     outcome
 }
@@ -82,7 +107,8 @@ async fn publish_scan_health(
 /// uses to decide which endpoints to refetch. Shared between the
 /// `/api/scan` route and the periodic background loop so both code paths
 /// emit identical events. `paths` limits the scan to those files (the
-/// watcher's changed set); `None` walks the whole projects directory.
+/// watcher's changed set) and those the last scan could not read; `None`
+/// walks the whole projects directory.
 pub(crate) async fn run_scan_and_broadcast(
     s: AppState,
     paths: Option<Vec<PathBuf>>,
@@ -92,8 +118,18 @@ pub(crate) async fn run_scan_and_broadcast(
     let lock = s.scan_lock.clone();
     let outcome = {
         // One scan at a time, whichever path asked for it.
-        let _guard = lock.lock().await;
-        tokio::task::spawn_blocking(move || {
+        let mut unread = lock.lock().await;
+        let paths = paths.map(|mut p| {
+            p.extend(
+                unread
+                    .iter()
+                    .filter(|u| !p.contains(u))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            p
+        });
+        let result = tokio::task::spawn_blocking(move || {
             crate::errors::background_priority();
             match paths {
                 Some(p) => token_dashboard_core::scan_paths(proj.as_ref(), db.as_ref(), &p),
@@ -102,7 +138,11 @@ pub(crate) async fn run_scan_and_broadcast(
         })
         .await
         .map_err(|e| format!("join: {e}"))
-        .and_then(|r| r.map_err(|e| format!("scan: {e}")))
+        .and_then(|r| r.map_err(|e| format!("scan: {e}")));
+        if let Ok(stats) = &result {
+            *unread = stats.unread.iter().map(|u| u.path.clone()).collect();
+        }
+        result
     };
     let stats = publish_scan_health(&s, outcome).await?;
     // `scan_complete` makes every open page refetch its reports, so it goes out
@@ -264,6 +304,87 @@ mod tests {
 
         let _ = publish_scan_health(&s, Ok(ScanStats::default())).await;
         assert!(rx.try_recv().is_err(), "healthy scans stay quiet");
+    }
+
+    /// Nobody can open the file until the guard is dropped.
+    #[cfg(windows)]
+    fn block(path: &std::path::Path) -> impl Sized {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true).share_mode(0).open(path).unwrap()
+    }
+
+    /// The page hears of a transcript that cannot be read, with its name, and
+    /// gets the figures of the others. The watcher's scan of another file does
+    /// not take the message back: it tries the skipped file again first.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_skipped_transcript_is_reported_until_it_is_read() {
+        let s = state();
+        let db = s.db_path.clone();
+        let dir = s.projects_dir.join("p");
+        std::fs::create_dir_all(&dir).unwrap();
+        token_dashboard_core::init_db(db.as_ref()).unwrap();
+        // The default source would call Anthropic after the scan.
+        token_dashboard_core::preferences::set_limits_source(db.as_ref(), "jsonl").unwrap();
+        let file = |name: &str| dir.join(format!("{name}.jsonl"));
+        for name in ["a", "b", "c"] {
+            let line = serde_json::json!({
+                "type": "assistant", "uuid": name, "sessionId": name,
+                "timestamp": "2026-12-01T10:00:00Z",
+                "message": { "id": name, "model": "claude-opus-5-6", "content": [],
+                             "usage": { "input_tokens": 1, "output_tokens": 1 } }
+            });
+            std::fs::write(file(name), format!("{line}\n")).unwrap();
+        }
+        let guard = block(&file("a"));
+        let mut rx = s.events.subscribe();
+        let watcher = |name: &str| run_scan_and_broadcast(s.clone(), Some(vec![file(name)]));
+
+        let stats = watcher("b").await.unwrap();
+        assert_eq!(stats.messages, 1);
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_complete");
+        assert!(rx.try_recv().is_err(), "nothing failed yet");
+
+        let stats = run_scan_and_broadcast(s.clone(), None).await.unwrap();
+        assert_eq!(stats.messages, 1, "c is read although a is not");
+        let ev = rx.try_recv().unwrap();
+        assert_eq!(ev["type"], "scan_error");
+        let message = ev["message"].as_str().unwrap();
+        assert!(message.contains("a.jsonl"), "{message}");
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_complete");
+
+        watcher("b").await.unwrap();
+        assert_eq!(rx.try_recv().unwrap()["type"], "scan_idle");
+        assert!(rx.try_recv().is_err(), "still skipped: no new message");
+
+        drop(guard);
+        assert_eq!(watcher("b").await.unwrap().messages, 1);
+        let ev = rx.try_recv().unwrap();
+        assert_eq!(ev["type"], "scan_error");
+        assert!(ev["message"].is_null());
+    }
+
+    #[test]
+    fn many_skipped_transcripts_make_a_short_message() {
+        let skipped = |n: usize| -> Vec<Unread> {
+            (0..n)
+                .rev()
+                .map(|i| Unread {
+                    path: PathBuf::from(format!("{i}.jsonl")),
+                    error: "locked".into(),
+                })
+                .collect()
+        };
+        assert_eq!(unread_message(&skipped(0)), None);
+        assert_eq!(
+            unread_message(&skipped(1)).unwrap(),
+            "1 transcript could not be read; the next scan tries again: 0.jsonl (locked)"
+        );
+        let many = unread_message(&skipped(5)).unwrap();
+        assert!(many.starts_with("5 transcripts could not be read"));
+        let end = ": 0.jsonl (locked), 1.jsonl (locked), 2.jsonl (locked), and 2 more";
+        assert!(many.ends_with(end), "{many}");
     }
 
     #[tokio::test]

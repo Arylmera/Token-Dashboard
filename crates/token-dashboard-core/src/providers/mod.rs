@@ -42,6 +42,8 @@ pub struct ScanReport {
     pub models: Vec<String>,
     pub min_ts: Option<String>,
     pub max_ts: Option<String>,
+    /// Claude only: the Codex scan does not report the files it skips.
+    pub unread: Vec<crate::scanner::Unread>,
 }
 
 /// One AI provider's ingest path. Implementations live in sibling modules

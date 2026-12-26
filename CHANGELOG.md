@@ -97,6 +97,9 @@ human-curated highlights.
   the tool calls that earlier versions lost. It makes a checked backup first.
 - A partial copy of a transcript no longer replaces the final figures of an
   answer.
+- A transcript that cannot be read, for example because another program locks
+  it, no longer stops the scan. The others are read, the Overview names the
+  skipped one, and each scan tries it again.
 
 ## [5.1.14] - 2026-12-25
 

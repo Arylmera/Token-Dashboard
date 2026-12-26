@@ -74,7 +74,9 @@ message record; usage fields live at `message.usage` and the model
 identifier at `message.model`. The scanner
 (`crates/token-dashboard-core/src/scanner.rs`) is incremental — it
 tracks each file's byte offset in the `files` table and only
-reads new bytes on subsequent scans.
+reads new bytes on subsequent scans. A file that cannot be read is
+skipped and reported (`ScanStats::unread`); its offset stays, so the next
+scan tries it again.
 
 ## Configuration
 

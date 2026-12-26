@@ -11,6 +11,8 @@
 //!   the tool calls of the lines it replaces.
 //! - A file is ingested in transactions of [`BATCH_ROWS`] records, each
 //!   committing its rows together with the offset they reach.
+//! - A file that cannot be read is skipped and reported in
+//!   [`ScanStats::unread`]; its mark stays. A database error stops the scan.
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -81,6 +83,36 @@ pub struct ScanStats {
     pub models: Vec<String>,
     pub min_ts: Option<String>,
     pub max_ts: Option<String>,
+    /// Transcripts and folders that this scan could not read. Their marks are
+    /// as they were, so the next scan tries them again.
+    pub unread: Vec<Unread>,
+}
+
+/// A transcript or folder that a scan skipped.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Unread {
+    pub path: PathBuf,
+    pub error: String,
+}
+
+/// Why a file was not read to its end.
+enum ReadError {
+    /// The file: the scan goes on with the others.
+    File(std::io::Error),
+    /// The database: every other file would fail too.
+    Db(rusqlite::Error),
+}
+
+impl From<std::io::Error> for ReadError {
+    fn from(e: std::io::Error) -> Self {
+        ReadError::File(e)
+    }
+}
+
+impl From<rusqlite::Error> for ReadError {
+    fn from(e: rusqlite::Error) -> Self {
+        ReadError::Db(e)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -383,7 +415,11 @@ pub fn scan_file(
     conn: &Connection,
     start_byte: u64,
 ) -> rusqlite::Result<FileScanPublic> {
-    scan_chunk(path, project_slug, conn, start_byte, u64::MAX).map(Into::into)
+    match scan_chunk(path, project_slug, conn, start_byte, u64::MAX) {
+        Ok(sub) => Ok(sub.into()),
+        Err(ReadError::Db(e)) => Err(e),
+        Err(ReadError::File(e)) => Err(rusqlite::Error::ToSqlConversionFailure(Box::new(e))),
+    }
 }
 
 /// [`scan_file`], stopping after `max_rows` ingested records with `more` set.
@@ -393,19 +429,15 @@ fn scan_chunk(
     conn: &Connection,
     start_byte: u64,
     max_rows: u64,
-) -> rusqlite::Result<FileScan> {
+) -> Result<FileScan, ReadError> {
     let mut sub = FileScan {
         end_offset: start_byte,
         ..Default::default()
     };
 
-    let f = match File::open(path) {
-        Ok(f) => f,
-        Err(_) => return Ok(sub),
-    };
-    let mut reader = BufReader::new(f);
+    let mut reader = BufReader::new(File::open(path)?);
     if start_byte > 0 {
-        reader.seek(SeekFrom::Start(start_byte)).map_err(io_err)?;
+        reader.seek(SeekFrom::Start(start_byte))?;
     }
     let mut pos = start_byte;
     let mut buf = Vec::new();
@@ -415,7 +447,7 @@ fn scan_chunk(
             break;
         }
         buf.clear();
-        let n = reader.read_until(b'\n', &mut buf).map_err(io_err)?;
+        let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
             break; // EOF
         }
@@ -473,10 +505,6 @@ fn scan_chunk(
     Ok(sub)
 }
 
-fn io_err(e: std::io::Error) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-}
-
 #[derive(Debug, Default)]
 pub struct FileScanPublic {
     pub messages: u64,
@@ -518,10 +546,10 @@ pub(crate) fn now_secs_f64() -> f64 {
 }
 
 /// `(mtime, size)` from one stat call: a full walk makes one per transcript.
-fn file_stamp(path: &Path) -> Option<(f64, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    let mtime = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some((mtime.as_secs_f64(), m.len()))
+fn file_stamp(path: &Path) -> std::io::Result<(f64, u64)> {
+    let m = std::fs::metadata(path)?;
+    let mtime = m.modified()?.duration_since(UNIX_EPOCH);
+    Ok((mtime.map_or(0.0, |d| d.as_secs_f64()), m.len()))
 }
 
 /// Connection tuned for bulk ingest. The indexes on `messages` are keyed by
@@ -543,21 +571,38 @@ pub fn scan_dir<P: AsRef<Path>, Q: AsRef<Path>>(
         return Ok(totals.finalize());
     }
     let conn = open_writer(db_path.as_ref())?;
-    for entry in WalkDir::new(&root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file())
-        .filter(|e| e.path().extension().map(|x| x == "jsonl").unwrap_or(false))
-    {
-        scan_one(&conn, &root, entry.path(), &mut totals)?;
-    }
+    scan_tree(&conn, &root, &root, &mut totals)?;
     finish(&conn, totals)
+}
+
+/// Every transcript below `folder`.
+fn scan_tree(
+    conn: &Connection,
+    root: &Path,
+    folder: &Path,
+    totals: &mut TotalsAcc,
+) -> rusqlite::Result<()> {
+    for entry in WalkDir::new(folder) {
+        match entry {
+            Ok(e) => {
+                if e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "jsonl") {
+                    scan_or_skip(conn, root, e.path(), totals)?;
+                }
+            }
+            Err(e) => {
+                let path = e.path().unwrap_or(folder).to_path_buf();
+                totals.skip(path, e.into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Like [`scan_dir`], but only for `paths` (the files a filesystem watcher
 /// saw change). Walking every transcript costs ~1s on a large history even
 /// when nothing changed, and the watcher fires while Claude is working.
-/// Paths outside `projects_root`, missing, or not `.jsonl` are ignored.
+/// Paths outside `projects_root`, missing, or not `.jsonl` are ignored. A
+/// folder, which a scan reports when it cannot list it, is walked.
 pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
     projects_root: P,
     db_path: Q,
@@ -578,11 +623,30 @@ pub fn scan_paths<P: AsRef<Path>, Q: AsRef<Path>>(
         } else {
             continue;
         };
-        if path.extension().is_some_and(|x| x == "jsonl") && path.is_file() {
-            scan_one(&conn, root, &path, &mut totals)?;
+        if path.is_dir() {
+            scan_tree(&conn, root, &path, &mut totals)?;
+        } else if path.extension().is_some_and(|x| x == "jsonl") {
+            scan_or_skip(&conn, root, &path, &mut totals)?;
         }
     }
     finish(&conn, totals)
+}
+
+/// [`scan_one`], but a file that cannot be read does not stop the scan.
+fn scan_or_skip(
+    conn: &Connection,
+    root: &Path,
+    path: &Path,
+    totals: &mut TotalsAcc,
+) -> rusqlite::Result<()> {
+    match scan_one(conn, root, path, totals) {
+        Err(ReadError::Db(e)) => Err(e),
+        Err(ReadError::File(e)) => {
+            totals.skip(path.to_path_buf(), e);
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
 }
 
 /// Ingest whatever `path` gained since its recorded offset.
@@ -591,10 +655,8 @@ fn scan_one(
     root: &Path,
     path: &Path,
     totals: &mut TotalsAcc,
-) -> rusqlite::Result<()> {
-    let Some((mtime, size)) = file_stamp(path) else {
-        return Ok(());
-    };
+) -> Result<(), ReadError> {
+    let (mtime, size) = file_stamp(path)?;
 
     let path_s = path.to_string_lossy().into_owned();
     let read: Option<i64> = conn
@@ -616,7 +678,6 @@ fn scan_one(
         Some(s) => s,
         None => return Ok(()),
     };
-    totals.files += 1;
     loop {
         // Immediate: a deferred transaction that reads first and then writes
         // fails with SQLITE_BUSY at once instead of waiting busy_timeout.
@@ -640,6 +701,7 @@ fn scan_one(
         let more = sub.more;
         totals.absorb(sub, &slug);
         if !more {
+            totals.files += 1;
             return Ok(());
         }
     }
@@ -684,9 +746,20 @@ struct TotalsAcc {
     models: BTreeSet<String>,
     min_ts: Option<String>,
     max_ts: Option<String>,
+    unread: Vec<Unread>,
 }
 
 impl TotalsAcc {
+    fn skip(&mut self, path: PathBuf, error: std::io::Error) {
+        // Deleted since it was listed: nothing is left to read.
+        if error.kind() != std::io::ErrorKind::NotFound {
+            self.unread.push(Unread {
+                path,
+                error: error.to_string(),
+            });
+        }
+    }
+
     fn absorb(&mut self, sub: FileScan, slug: &str) {
         self.messages += sub.messages;
         self.tools += sub.tools;
@@ -715,6 +788,7 @@ impl TotalsAcc {
             models: self.models.into_iter().collect(),
             min_ts: self.min_ts,
             max_ts: self.max_ts,
+            unread: self.unread,
         }
     }
 }

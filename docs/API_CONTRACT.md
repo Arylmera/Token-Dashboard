@@ -27,7 +27,7 @@ use `addEventListener("<name>", …)`; `onmessage` receives nothing.
 | `hello` | on connect; carries the current `scan_error`, or `null` |
 | `scan_complete` | a scan stored new rows (lists the sessions, projects, days and models it touched), or a database was imported (no lists) |
 | `scan_idle` | a scan found nothing new |
-| `scan_error` | scans start to fail, or work again (`message: null`) |
+| `scan_error` | scans start to fail or to skip transcripts that cannot be read (the message names them), or work again (`message: null`) |
 | `limits_refreshed` | new rate-limit values are stored |
 | `preferences` | a preference changed, except the two limit reset times |
 | `sources` | a source was added, switched or removed |

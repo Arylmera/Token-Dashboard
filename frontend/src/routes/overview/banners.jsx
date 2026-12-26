@@ -3,13 +3,14 @@ import { D } from "../../data-store.js";
 import { fmtCost } from "../../format.js";
 
 /// Scanning runs unattended, so a broken scan looks exactly like a quiet
-/// day — same numbers, no complaint. Say it out loud instead.
+/// day — same numbers, no complaint. Say it out loud instead. One transcript
+/// that cannot be read comes here too, while the others are up to date.
 export const ScanErrorBanner = () => {
   const msg = D.scanError;
   if (!msg) return null;
   return (
     <div className="a-banner tone-bad">
-      <strong>Scan failing — figures are frozen at the last good scan</strong>
+      <strong>Scan problem — some figures are missing or out of date</strong>
       <span className="a-banner-detail"> · {msg}</span>
     </div>
   );
