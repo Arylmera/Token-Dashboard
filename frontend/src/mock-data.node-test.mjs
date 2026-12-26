@@ -284,6 +284,27 @@ test("the widget window loads only its tiles' data, with the same values", async
   assert.deepEqual(paths().filter((p) => !wanted.includes(p)), []);
 });
 
+test("an answer asked before an edit never replaces the one asked after it", async () => {
+  const { api, data } = await boot();
+  const real = globalThis.fetch;
+  const held = [];
+  globalThis.fetch = (url) => (url === "/api/tips"
+    ? new Promise((resolve) => { const body = structuredClone(api["/api/tips"]); held.push(() => resolve({ ok: true, json: async () => body })); })
+    : real(url));
+  const range = window.RELOAD_DATA("7d");
+  await settle();
+  api["/api/tips"] = [];
+  const edit = window.RELOAD_KEYS(["tips"]);
+  await settle();
+  assert.equal(held.length, 2);
+  held[1](); // the edit's answer lands first
+  await settle();
+  held[0]();
+  await Promise.all([range, edit]);
+  assert.deepEqual(data().tips, []);
+  assert.equal(data().totals.rangeKey, "7d");
+});
+
 test("RELOAD_KEYS refetches only the entries it names", async () => {
   const { api, calls, data } = await boot();
   api["/api/tips"] = [];
