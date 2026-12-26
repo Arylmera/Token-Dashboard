@@ -17,8 +17,8 @@ fn seed(c: &Connection, uuid: &str, mtype: &str, ts_expr: &str) {
     c.execute(
         &format!(
             "INSERT INTO messages (uuid, session_id, project_slug, type, timestamp, \
-              input_tokens, output_tokens, cache_read_tokens, cache_create_5m_tokens, cache_create_1h_tokens) \
-             VALUES (?, 's1', 'p1', ?, {ts_expr}, 0, 0, 0, 0, 0)"
+              prompt_text) \
+             VALUES (?1, 's1', 'p1', ?2, {ts_expr}, IIF(?2 = 'user', 'hi', NULL))"
         ),
         rusqlite::params![uuid, mtype],
     )
@@ -38,6 +38,13 @@ fn counts_only_recent_user_turns() {
     seed(&c, "u3", "user", "datetime('now','-5 days')");
     // Assistant message inside the window — must be ignored (not a turn).
     seed(&c, "a1", "assistant", "datetime('now','-1 days')");
+    // A tool result is a user row without prompt text — not a turn either.
+    seed(&c, "r1", "user", "datetime('now','-1 days')");
+    c.execute(
+        "UPDATE messages SET prompt_text = NULL WHERE uuid = 'r1'",
+        [],
+    )
+    .unwrap();
     // User turn outside the window — must be excluded.
     seed(&c, "old", "user", "datetime('now','-10 days')");
 

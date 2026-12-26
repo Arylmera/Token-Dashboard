@@ -182,6 +182,27 @@ async fn overview_aggregates_tokens() {
     assert!(cost > 0.0, "expected non-zero cost, got {cost}");
 }
 
+/// Tool results and subagent prompts are `user` rows, not prompts of the user.
+#[tokio::test]
+async fn turns_count_typed_prompts_only() {
+    let mut subagent = user("u2", "2026-04-10T00:00:02Z", "explore");
+    subagent["isSidechain"] = json!(true);
+    let mut result = user("u3", "2026-04-10T00:00:03Z", "");
+    result["message"]["content"] =
+        json!([{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]);
+    let fx = setup_with_jsonl(&[user("u1", "2026-04-10T00:00:00Z", "hi"), subagent, result]);
+    for (url, field) in [
+        ("/api/overview", "/turns"),
+        // Not hour-aligned: reads the raw rows, not the hourly table.
+        ("/api/overview?since=2026-04-09T00:00:01Z", "/turns"),
+        ("/api/sessions", "/0/turns"),
+        ("/api/day?date=2026-04-10", "/kpis/turns"),
+    ] {
+        let (_, v) = get_json(&fx.state, url).await;
+        assert_eq!(v.pointer(field), Some(&json!(1)), "{url}: {v}");
+    }
+}
+
 #[tokio::test]
 async fn overview_respects_since_until() {
     let fx = setup_with_jsonl(&[

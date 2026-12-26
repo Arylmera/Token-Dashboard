@@ -19,9 +19,15 @@ use crate::rollup::Source;
 use rusqlite::{Connection, Row};
 use serde::{Deserialize, Serialize};
 
+/// The prompts the user typed: what every "turns" figure counts. Tool results
+/// are `user` rows too (nine in ten), and subagent prompts are sidechains.
+const TYPED_PROMPTS: &str = "messages INDEXED BY idx_messages_prompts \
+     WHERE type='user' AND prompt_text IS NOT NULL AND is_sidechain = 0";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct OverviewTotals {
     pub sessions: i64,
+    /// Typed prompts, see [`TYPED_PROMPTS`].
     pub turns: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -35,6 +41,8 @@ pub struct ProjectRow {
     pub project_slug: String,
     pub project_name: String,
     pub sessions: i64,
+    /// Every `user` row, tool results included: no index gives the typed
+    /// prompts per project, and no view shows this figure.
     pub turns: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -224,32 +232,37 @@ pub fn overview_totals<P: AsRef<Path>>(
     until: Option<&str>,
     provider: Option<&str>,
 ) -> rusqlite::Result<OverviewTotals> {
+    let (rng, mut args) = range_clause(since, until, "timestamp");
+    let (prov, prov_args) = provider_clause(provider);
+    args.extend(prov_args.iter().cloned());
+    let c = open_ro(db)?;
+    let turns: i64 = c.query_row(
+        &format!("SELECT COUNT(*) FROM {TYPED_PROMPTS} {rng}{prov}"),
+        rusqlite::params_from_iter(args.iter()),
+        |r| r.get(0),
+    )?;
     let (src, since, until) = Source::for_range(since, until);
     let (rng, mut args) = range_clause(since, until, src.ts);
-    let (prov, prov_args) = provider_clause(provider);
     args.extend(prov_args);
     let sql = format!(
         "SELECT COUNT(DISTINCT session_id) AS sessions, \
-                SUM(CASE WHEN type='user' THEN {n} ELSE 0 END) AS turns, \
                 COALESCE(SUM(input_tokens),0)            AS input_tokens, \
                 COALESCE(SUM(output_tokens),0)           AS output_tokens, \
                 COALESCE(SUM(cache_read_tokens),0)       AS cache_read_tokens, \
                 COALESCE(SUM(cache_create_5m_tokens),0)  AS cache_create_5m_tokens, \
                 COALESCE(SUM(cache_create_1h_tokens),0)  AS cache_create_1h_tokens \
          FROM {table} WHERE 1=1 {rng}{prov}",
-        n = src.n,
         table = src.table,
     );
-    let c = open_ro(db)?;
     let totals = c.query_row(&sql, rusqlite::params_from_iter(args.iter()), |r| {
         Ok(OverviewTotals {
             sessions: nullable_i64(r, 0)?,
-            turns: nullable_i64(r, 1)?,
-            input_tokens: r.get(2)?,
-            output_tokens: r.get(3)?,
-            cache_read_tokens: r.get(4)?,
-            cache_create_5m_tokens: r.get(5)?,
-            cache_create_1h_tokens: r.get(6)?,
+            turns,
+            input_tokens: r.get(1)?,
+            output_tokens: r.get(2)?,
+            cache_read_tokens: r.get(3)?,
+            cache_create_5m_tokens: r.get(4)?,
+            cache_create_1h_tokens: r.get(5)?,
         })
     })?;
     Ok(totals)
@@ -580,7 +593,7 @@ pub struct HeatmapCell {
 }
 
 /// User-prompt ("turn") counts bucketed by local weekday and hour over the
-/// last `days` days. A turn is one `type='user'` message — the same unit
+/// last `days` days. A turn is one typed prompt — the same unit
 /// `recent_sessions` reports. Aggregated entirely in SQL with no row cap so
 /// the heatmap reflects the whole window, not just the most recent sessions.
 pub fn activity_heatmap<P: AsRef<Path>>(
@@ -595,8 +608,7 @@ pub fn activity_heatmap<P: AsRef<Path>>(
         "SELECT CAST(strftime('%w', timestamp, 'localtime') AS INTEGER) AS dow, \
                 CAST(strftime('%H', timestamp, 'localtime') AS INTEGER) AS hour, \
                 COUNT(*) AS turns \
-         FROM messages \
-         WHERE type='user' AND timestamp IS NOT NULL \
+         FROM {TYPED_PROMPTS} \
            AND timestamp >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?){prov} \
          GROUP BY dow, hour"
     );
@@ -933,6 +945,7 @@ pub struct SessionRow {
     pub project_name: String,
     pub started: Option<String>,
     pub ended: Option<String>,
+    /// Typed prompts, see [`TYPED_PROMPTS`].
     pub turns: i64,
     pub tokens: i64,
 }
@@ -951,6 +964,16 @@ pub fn recent_sessions<P: AsRef<Path>>(
     tag: Option<&str>,
     provider: Option<&str>,
 ) -> rusqlite::Result<Vec<SessionRow>> {
+    let c = open_ro(db)?;
+    let (rng, args) = range_clause(since, until, "timestamp");
+    let turns: HashMap<String, i64> = c
+        .prepare(&format!(
+            "SELECT session_id, COUNT(*) FROM {TYPED_PROMPTS} {rng} GROUP BY session_id"
+        ))?
+        .query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
     let (src, since, until) = Source::for_range(since, until);
     let (rng, args) = range_clause(since, until, src.ts);
     let (prov, prov_args) = provider_clause_on("m.provider", provider);
@@ -967,7 +990,6 @@ pub fn recent_sessions<P: AsRef<Path>>(
     let sql = format!(
         "SELECT m.session_id AS session_id, m.project_slug AS project_slug, \
                 MIN(m.{first_ts}) AS started, MAX(m.{last_ts}) AS ended, \
-                SUM(CASE WHEN m.type='user' THEN {n} ELSE 0 END) AS turns, \
                 COALESCE(SUM(m.input_tokens),0)+COALESCE(SUM(m.output_tokens),0) \
                 +COALESCE(SUM(m.cache_read_tokens),0) \
                 +COALESCE(SUM(m.cache_create_5m_tokens),0) \
@@ -980,7 +1002,6 @@ pub fn recent_sessions<P: AsRef<Path>>(
          LIMIT ?",
         first_ts = src.first_ts,
         last_ts = src.last_ts,
-        n = src.n,
         table = src.table,
     );
 
@@ -994,20 +1015,20 @@ pub fn recent_sessions<P: AsRef<Path>>(
     all_args.extend(prov_args);
     all_args.push(limit.to_string());
 
-    let c = open_ro(db)?;
     let mut stmt = c.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(all_args.iter()), |r| {
+        let session_id: String = r.get(0)?;
         let slug: String = r.get(1)?;
         Ok(SessionRow {
-            session_id: r.get(0)?,
+            turns: turns.get(&session_id).copied().unwrap_or(0),
+            session_id,
             // best_project_name is deferred (Phase 2 follow-up); the slug
             // is a usable display value until then.
             project_name: slug.clone(),
             project_slug: slug,
             started: r.get(2)?,
             ended: r.get(3)?,
-            turns: nullable_i64(r, 4)?,
-            tokens: r.get(5)?,
+            tokens: r.get(4)?,
         })
     })?;
     rows.collect()

@@ -39,6 +39,9 @@ human-curated highlights.
 - The Token sink names the selected period instead of "all-time".
 - The local limit estimate, the hourly chart and the activity map count from
   the exact start of their window. They took in the whole first day.
+- Prompts today, turns per session and the activity map count only the prompts
+  you typed. They also counted tool results and subagent prompts, about ten
+  times too many.
 
 ## [5.1.14] - 2026-12-25
 
