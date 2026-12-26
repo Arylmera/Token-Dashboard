@@ -34,14 +34,10 @@ const useTagsSummary = () => {
     };
     load();
     // Pick up tag mutations made on the Sessions tab without a full reload.
-    const onSse = (e) => {
-      const t = e && e.detail && e.detail.type;
-      if (t === "tags" || t === "scan_complete") load();
-    };
-    window.addEventListener("td:sse", onSse);
+    window.addEventListener("td:data", load);
     return () => {
       cancelled = true;
-      window.removeEventListener("td:sse", onSse);
+      window.removeEventListener("td:data", load);
     };
   }, []);
   return { rows, state };

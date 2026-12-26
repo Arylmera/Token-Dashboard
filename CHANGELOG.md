@@ -53,6 +53,7 @@ human-curated highlights.
   session. When the session is not in the list, the page says so and no longer
   shows another one.
 - The activity map says local time, which is what it shows.
+- The Tags page refreshes with the rest of the dashboard.
 
 ## [5.1.14] - 2026-12-25
 
