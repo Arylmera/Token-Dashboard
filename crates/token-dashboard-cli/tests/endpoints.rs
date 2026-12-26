@@ -382,6 +382,9 @@ async fn hourly_returns_assistant_rows() {
 #[tokio::test]
 async fn scan_endpoint_picks_up_new_jsonl() {
     let fx = setup_with_jsonl(&[]);
+    // The default source would call Anthropic after a scan with new messages.
+    token_dashboard_core::preferences::set_limits_source(fx.state.db_path.as_ref(), "jsonl")
+        .unwrap();
     // Append a record after fixture setup; /api/scan should see it.
     let path = fx.proj_dir.join("late.jsonl");
     let mut f = fs::File::create(&path).unwrap();
