@@ -77,6 +77,7 @@ human-curated highlights.
   under the new title.
 - Semi-bold figures and headings in the mono font use the real 600 weight, not
   bold.
+- Settings says that attached sources are stored but not read yet.
 
 ## [5.1.14] - 2026-12-25
 
