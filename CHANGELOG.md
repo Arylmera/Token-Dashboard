@@ -75,6 +75,8 @@ human-curated highlights.
 - When one report fails, the change of range goes on: the other figures appear
   and a banner names the failed request. Before, all the old figures stayed
   under the new title.
+- Semi-bold figures and headings in the mono font use the real 600 weight, not
+  bold.
 
 ## [5.1.14] - 2026-12-25
 
