@@ -212,6 +212,16 @@ pub fn set_theme<P: AsRef<Path>>(db: P, raw: &str) -> rusqlite::Result<Option<St
     }
 }
 
+/// Folder that Live > Explorer browses; `None` is the Claude projects folder.
+pub fn get_vault_path<P: AsRef<Path>>(db: P) -> rusqlite::Result<Option<String>> {
+    read_str(db, "vault_path")
+}
+/// An empty path clears the choice.
+pub fn set_vault_path<P: AsRef<Path>>(db: P, raw: &str) -> rusqlite::Result<Option<String>> {
+    write_or_delete_str(db.as_ref(), "vault_path", Some(raw))?;
+    get_vault_path(db)
+}
+
 /// Read the widget-metrics preference as a deduped, whitelisted, ordered
 /// list. Returns `DEFAULT_WIDGET_METRICS` only when the row was never
 /// written; an explicit empty selection (sentinel `"[]"`) is honored.

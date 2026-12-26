@@ -1,16 +1,28 @@
 import { createStore } from "./create-store.js";
 
-const KEY = "praetorium.vaultPath";
+// The folder that the Explorer shows. Empty until initVaultPath() resolves it.
+export const vaultPathStore = createStore("");
 
-// A previously saved path always wins. Otherwise we start empty and let
-// initVaultPath() resolve the Claude transcripts dir (~/.claude/projects)
-// from the backend so the Explorer works with zero manual configuration.
-export const vaultPathStore = createStore(localStorage.getItem(KEY) || "");
+// Bumped by every choice: an older lookup must not overwrite it.
+let choice = 0;
+let defaultRoot = "";
 
-/** Single source of truth for the vault root. Updates the store and persists. */
-export function setVaultPath(path) {
-  localStorage.setItem(KEY, path);
-  vaultPathStore.set(path);
+/** Choose the vault folder; "" goes back to the default. The choice is a
+ *  preference on the server: the app opens on another port each time, and the
+ *  browser storage belongs to the port. */
+export async function setVaultPath(path) {
+  choice++;
+  if (path) vaultPathStore.set(path);
+  try {
+    await fetch("/api/preferences", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ vault_path: path }),
+    });
+  } catch {
+    /* server gone: the choice holds for this window */
+  }
+  if (!path) await initVaultPath();
 }
 
 /**
@@ -35,40 +47,36 @@ export function projectsRootFrom(projectDir) {
   return projectDir.slice(0, cut);
 }
 
-let initPromise = null;
+async function findDefaultRoot() {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    // Every session's projectDir lives under ~/.claude/projects/<slug>.
+    for (const s of (await invoke("list_all_sessions")) ?? []) {
+      const root = projectsRootFrom(s && s.projectDir);
+      if (root) return root;
+    }
+  } catch {
+    /* not in a Tauri context, or no sessions: the UI shows an empty state */
+  }
+  return "";
+}
 
 /**
- * Seed vaultPathStore with the Claude transcripts dir when no path is saved.
- * Idempotent: a saved localStorage value or an earlier successful resolve
- * short-circuits. Called by each view that shows the vault when it mounts, not
- * on module load: every window imports this file, and the lookup lists every
- * session on disk.
+ * Set vaultPathStore to the saved folder, else to the Claude transcripts dir.
+ * Called by each view that shows the vault when it mounts, not on module load:
+ * every window imports this file, and the default lookup lists every session
+ * on disk (once per window).
  */
-export function initVaultPath() {
-  if (vaultPathStore.get()) return Promise.resolve(vaultPathStore.get());
-  if (initPromise) return initPromise;
-
-  initPromise = (async () => {
-    if (vaultPathStore.get()) return vaultPathStore.get();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      // Every session's projectDir lives under ~/.claude/projects/<slug>.
-      const sessions = await invoke("list_all_sessions");
-      for (const s of sessions ?? []) {
-        const root = projectsRootFrom(s && s.projectDir);
-        if (root) {
-          // Resolved, but do NOT persist: we want the default to keep
-          // tracking the real projects dir, and an explicit user choice
-          // (setVaultPath) should still be able to override it later.
-          if (!vaultPathStore.get()) vaultPathStore.set(root);
-          return root;
-        }
-      }
-    } catch {
-      /* not in a Tauri context, or no sessions — leave empty, UI shows a state */
-    }
-    return vaultPathStore.get();
-  })();
-
-  return initPromise;
+export async function initVaultPath() {
+  const asked = choice;
+  let path = "";
+  try {
+    path = (await (await fetch("/api/preferences", { cache: "no-store" })).json()).vault_path || "";
+  } catch {
+    // Unknown is not "none": keep what this window has.
+    path = vaultPathStore.get();
+  }
+  if (!path) path = defaultRoot ||= await findDefaultRoot();
+  if (asked === choice) vaultPathStore.set(path);
+  return vaultPathStore.get();
 }

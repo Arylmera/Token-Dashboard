@@ -24,10 +24,7 @@ export const LiveVaultCard = () => {
     setBusy(false);
   };
 
-  const onReset = () => {
-    setVaultPath("");
-    initVaultPath();
-  };
+  const onReset = () => setVaultPath("");
 
   return (
     <section className="a-card">

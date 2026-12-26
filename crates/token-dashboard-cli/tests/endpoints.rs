@@ -640,6 +640,18 @@ async fn preferences_post_round_trip() {
 }
 
 #[tokio::test]
+async fn preferences_keep_the_vault_path_until_it_is_cleared() {
+    let fx = setup_with_jsonl(&[]);
+    for (sent, kept) in [("D:\\notes", json!("D:\\notes")), ("", json!(null))] {
+        post_json(&fx.state, "/api/preferences", &json!({"vault_path": sent})).await;
+        // Another change leaves it alone.
+        post_json(&fx.state, "/api/preferences", &json!({"theme": "dim"})).await;
+        let (_, after) = get_json(&fx.state, "/api/preferences").await;
+        assert_eq!(after["vault_path"], kept);
+    }
+}
+
+#[tokio::test]
 async fn preferences_widget_open_round_trip() {
     let fx = setup_with_jsonl(&[]);
     // Default is false.

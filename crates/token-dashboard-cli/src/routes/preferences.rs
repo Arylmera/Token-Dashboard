@@ -28,6 +28,7 @@ pub(crate) struct PreferencesResponse {
     pub(crate) limits_source: String,
     pub(crate) widget_metrics: Vec<String>,
     pub(crate) widget_open: bool,
+    pub(crate) vault_path: Option<String>,
 }
 
 pub(crate) async fn preferences_get(
@@ -63,6 +64,7 @@ pub(crate) async fn preferences_get(
             limits_source: preferences::get_limits_source(p)?,
             widget_metrics: preferences::get_widget_metrics(p)?,
             widget_open: preferences::get_widget_open(p)?,
+            vault_path: preferences::get_vault_path(p)?,
         })
     })
     .await?;
@@ -105,6 +107,8 @@ pub(crate) struct PreferencesBody {
     pub(crate) widget_metrics: Option<Vec<String>>,
     #[serde(default)]
     pub(crate) widget_open: Option<bool>,
+    #[serde(default)]
+    pub(crate) vault_path: Option<String>,
 }
 
 pub(crate) async fn preferences_post(
@@ -192,6 +196,10 @@ pub(crate) async fn preferences_post(
         if let Some(v) = body.widget_metrics {
             let stored = preferences::set_widget_metrics(p, &v)?;
             publish(&mut out, "widget_metrics", json!(stored));
+        }
+        if let Some(v) = body.vault_path {
+            let stored = preferences::set_vault_path(p, &v)?;
+            publish(&mut out, "vault_path", json!(stored));
         }
         // Widget open/close requests are written here; the Tauri shell
         // reconciles the actual window state via its own poller. For headless
