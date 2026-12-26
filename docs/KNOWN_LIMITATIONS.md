@@ -53,7 +53,7 @@ fill the gap, start the new version once, quit it (also in the tray), and run
 
 ```bash
 python scripts/reread-history.py          # shows what it would do
-python scripts/reread-history.py --run    # backup, check, clear the scan marks
+python scripts/reread-history.py --run    # backup, check, reset the scan marks
 ```
 
 The next start reads all transcripts again in the background, about half an
@@ -61,6 +61,10 @@ hour for 10 GB. Transcripts that Claude Code has deleted cannot be read again:
 their figures stay as they are. The script refuses until the
 new version has opened the database once. It needs free space for twice the
 database, and prints how to go back.
+
+A transcript that another program locks is skipped, and the app tries it again
+at each scan. To see if one is left, quit the app when it has finished and run
+the script again: it names the transcripts that were not read to the end.
 
 ## Running two dashboards against the same DB
 

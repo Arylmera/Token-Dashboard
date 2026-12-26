@@ -3,16 +3,18 @@
 
 Versions up to 5.1.14 lost part of the tool calls of an answer. The app reads
 only new lines, so the history keeps the gap until the transcripts are read
-again. This script makes a backup, checks it, and then clears the scan marks;
-the next start of the app reads every transcript that is still on disk.
-Nothing else is changed. Figures of transcripts that are gone stay as they are.
+again. This script makes a backup, checks it, and then sets the scan marks back
+to the start; the next start of the app reads every transcript that is still on
+disk. Nothing else is changed. Figures of transcripts that are gone stay as
+they are.
 
 Install and start the new version once, quit it, then:
 
     python scripts/reread-history.py          # shows what it would do
     python scripts/reread-history.py --run    # does it
 
-A second run changes nothing. Needs Python 3.8 or later, no packages.
+A second run changes nothing: it names the transcripts that the app could not
+read yet. The app tries them again at each scan. Needs Python 3.8 or later, no packages.
 """
 
 import argparse
@@ -27,9 +29,11 @@ import time
 
 # "token-dashboard-app" is cut to 15 characters in the process list of Linux.
 APP_NAMES = {"token-dashboard-app", "token-dashboard", "token dashboard"}
-# Written in the transaction that clears the marks, so a restored backup is
+# Written in the transaction that resets the marks, so a restored backup is
 # without it and can be handled again.
 DONE_KEY = "history_reread_at"
+# Names shown of a list of transcripts; the rest is a number.
+LISTED = 20
 COUNTED = ("messages", "tool_calls", "usage_hourly", "files", "plan")
 
 
@@ -106,12 +110,70 @@ def done_at(conn):
     return row and row[0]
 
 
+def on_disk(path):
+    try:
+        os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        pass  # It is there, and cannot be read now.
+    return True
+
+
 def marks(conn):
-    """Paths with a scan mark: (still on disk, gone)."""
-    here, gone = [], []
-    for (path,) in conn.execute("SELECT path FROM files WHERE provider = 'claude'"):
-        (here if os.path.exists(path) else gone).append(path)
+    """Scan marks {path: bytes read}: (still on disk, gone)."""
+    here, gone = {}, {}
+    for path, read in conn.execute("SELECT path, bytes_read FROM files WHERE provider = 'claude'"):
+        (here if on_disk(path) else gone)[path] = read
     return here, gone
+
+
+def unread(path, read=0):
+    """Why the app has more to read after `read` bytes; None when it has not."""
+    try:
+        size = os.stat(path).st_size
+        if size == read:
+            return None
+        with open(path, "rb") as f:
+            # The app starts over when a file is shorter than its mark.
+            f.seek(read if read < size else 0)
+            while True:
+                block = f.read(1 << 20)
+                if b"\n" in block:
+                    return "not read yet"
+                if not block:
+                    return None  # Only a last line without its end.
+    except OSError as e:
+        return e.strerror or str(e)
+
+
+def show(title, reasons):
+    print(f"{title}: {len(reasons)}")
+    for path in sorted(reasons)[:LISTED]:
+        print(f"  {path} ({reasons[path]})")
+    if len(reasons) > LISTED:
+        print(f"  and {len(reasons) - LISTED} more")
+
+
+def show_state(done, here):
+    print(f"Already done at {done}. Nothing to change.")
+    left = {p: why for p, why in ((p, unread(p, read)) for p, read in here.items()) if why}
+    if not left:
+        print("Every transcript on disk was read again.")
+        return
+    show("Not read to the end", left)
+    print("Close the programs that use these files and start the app: it reads them.")
+    print("Run this again after that to see if one is left.")
+
+
+def cannot_read(path):
+    """The reason, or None when the start of the file can be read."""
+    try:
+        with open(path, "rb") as f:
+            f.read(1)
+    except OSError as e:
+        return e.strerror or str(e)
+    return None
 
 
 def counts(conn):
@@ -161,10 +223,11 @@ def check_backup(conn, path):
         copy.close()
 
 
-def clear_marks(conn, paths):
+def reset_marks(conn, paths):
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.executemany("DELETE FROM files WHERE path = ?", ((p,) for p in paths))
+        # Not deleted: a mark that stays at 0 shows what the app could not read.
+        conn.executemany("UPDATE files SET bytes_read = 0 WHERE path = ?", ((p,) for p in paths))
         conn.execute(
             "INSERT OR REPLACE INTO plan (k, v) VALUES (?, ?)",
             (DONE_KEY, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())),
@@ -210,10 +273,10 @@ def reread(db, run):
     conn = open_alone(db)
     try:
         check_schema(conn)
-        if done_at(conn):
-            print(f"Already done at {done_at(conn)}. Nothing to do.")
-            return
         here, gone = marks(conn)
+        if done_at(conn):
+            show_state(done_at(conn), here)
+            return
         print(f"Database: {db} ({gb(size_of(db))})")
         print(f"Transcripts to read again: {len(here)}")
         print(f"Transcripts that are gone: {len(gone)} (their figures stay as they are)")
@@ -222,6 +285,10 @@ def reread(db, run):
         if not here:
             print("Nothing to do.")
             return
+        blocked = {p: why for p, why in ((p, cannot_read(p)) for p in here) if why}
+        if blocked:
+            show("Cannot be read now", blocked)
+            print("  The app reads them later, when they are free.")
         check_space(db)
         if not run:
             print("Nothing is changed. Add --run to do it, once the new version is installed.")
@@ -229,13 +296,14 @@ def reread(db, run):
         print("Making and checking the backup. This can take some minutes.")
         print("Do not start the app before you see 'Done'.", flush=True)
         backup = make_backup(conn, db)
-        # Everything that can fail comes before the marks are cleared.
+        # Everything that can fail comes before the marks are reset.
         print(f"Backup: {backup}")
         print(how_to_go_back(db, backup), flush=True)
-        clear_marks(conn, here)
+        reset_marks(conn, here)
     finally:
         conn.close()
     print("Done. Start the app: it reads the transcripts again in the background.")
+    print("When it has finished, quit it and run this again: it names what was not read.")
     print("Delete the backup when you are satisfied with the figures.")
 
 

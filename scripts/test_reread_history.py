@@ -39,14 +39,44 @@ class Reread(unittest.TestCase):
         self.codex = os.path.join(tmp.name, "codex.jsonl")
         self.gone = os.path.join(tmp.name, "gone.jsonl")
         for path in (self.kept, self.codex):
-            open(path, "w").close()
+            self.write(path, "{}\n")
         self.sql(SCHEMA)
         for path, provider in ((self.kept, "claude"), (self.gone, "claude"), (self.codex, "codex")):
-            self.sql(f"INSERT INTO files VALUES ('{self.q(path)}', 1, 1, 1, '{provider}')")
+            self.sql(f"INSERT INTO files VALUES ('{self.q(path)}', 1, 3, 1, '{provider}')")
         # The real app may run on this machine; the tests never look at it.
         patch = mock.patch.object(reread, "running_apps", return_value=[])
         self.apps = patch.start()
         self.addCleanup(patch.stop)
+
+    @staticmethod
+    def write(path, text):
+        with open(path, "w", newline="") as f:
+            f.write(text)
+
+    def app_reads(self, path, upto):
+        self.sql(f"UPDATE files SET bytes_read = {upto} WHERE path = '{self.q(path)}'")
+
+    @contextlib.contextmanager
+    def blocked(self, path):
+        """Another program locks the file; elsewhere, this user may not read it."""
+        if os.name == "nt":
+            import msvcrt
+
+            with open(path, "r+b") as f:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                try:
+                    yield
+                finally:
+                    f.seek(0)
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            if os.geteuid() == 0:
+                self.skipTest("root can read every file")
+            os.chmod(path, 0)
+            try:
+                yield
+            finally:
+                os.chmod(path, 0o600)
 
     @staticmethod
     def q(text):
@@ -92,12 +122,13 @@ class Reread(unittest.TestCase):
         self.assertEqual(self.dump(), before)
         self.assertEqual(self.backups(), [])
 
-    def test_run_clears_only_the_marks_of_transcripts_on_disk(self):
+    def test_run_resets_only_the_marks_of_transcripts_on_disk(self):
         before = self.dump()
         code, out = self.call("--run")
         self.assertEqual(code, 0, out)
         after = self.dump()
-        self.assertEqual([r[0] for r in after["files"]], sorted([self.codex, self.gone]))
+        read = {row[0]: row[2] for row in after["files"]}
+        self.assertEqual(read, {self.kept: 0, self.codex: 3, self.gone: 3})
         for table in ("messages", "tool_calls", "usage_hourly"):
             self.assertEqual(after[table], before[table])
         self.assertEqual(len(self.backups()), 1, "one backup, nothing left over")
@@ -108,13 +139,63 @@ class Reread(unittest.TestCase):
 
     def test_a_second_run_does_nothing(self):
         self.call("--run")
-        # The app has read the transcript again, so its mark is back.
-        self.sql(f"INSERT INTO files VALUES ('{self.q(self.kept)}', 1, 9, 1, 'claude')")
+        self.app_reads(self.kept, 3)
         before, backups = self.dump(), self.backups()
         code, out = self.call("--run")
         self.assertEqual(code, 0, out)
         self.assertIn("Already done", out)
+        self.assertIn("Every transcript on disk was read again.", out)
         self.assertEqual((self.dump(), self.backups()), (before, backups))
+
+    def test_it_names_the_transcripts_that_cannot_be_read_now(self):
+        for args in ((), ("--run",)):
+            with self.blocked(self.kept):
+                code, out = self.call(*args)
+            self.assertEqual(code, 0, out)
+            self.assertIn("Cannot be read now: 1\n", out)
+            self.assertIn(self.kept, out)
+        # Its mark is reset too: the app reads it as soon as it can.
+        self.assertIn((self.kept, 1, 0, 1, "claude"), self.dump()["files"])
+
+    def test_a_later_run_names_the_transcripts_that_the_app_skipped(self):
+        self.write(self.kept, "{}\n{}\n")
+        self.call("--run")
+        # Never read, and stopped in the middle.
+        for upto in (0, 3):
+            self.app_reads(self.kept, upto)
+            before = self.dump()
+            for args in ((), ("--run",)):
+                code, out = self.call(*args)
+                self.assertEqual(code, 0, out)
+                self.assertIn("Already done", out)
+                self.assertIn("Not read to the end: 1\n", out)
+                self.assertIn(self.kept, out)
+            self.assertEqual(self.dump(), before, "the app finishes it, nothing to write")
+        with self.blocked(self.kept):
+            self.assertIn("Not read to the end: 1\n", self.call()[1])
+        self.app_reads(self.kept, 6)
+        self.assertNotIn("Not read", self.call()[1])
+
+    def test_an_unfinished_last_line_is_not_a_skipped_transcript(self):
+        self.write(self.kept, '{}\n{"half')
+        self.call("--run")
+        self.app_reads(self.kept, 3)
+        self.assertNotIn("Not read", self.call()[1])
+
+    def test_a_transcript_that_this_user_may_not_see_is_not_gone(self):
+        with mock.patch.object(reread.os, "stat", side_effect=PermissionError):
+            self.assertTrue(reread.on_disk(self.gone))
+        self.assertFalse(reread.on_disk(self.gone))
+
+    def test_a_long_list_is_cut_and_counted(self):
+        for i in range(reread.LISTED + 5):
+            path = os.path.join(self.dir, f"more{i}.jsonl")
+            self.write(path, "{}\n")
+            self.sql(f"INSERT INTO files VALUES ('{self.q(path)}', 1, 3, 1, 'claude')")
+        self.call("--run")
+        out = self.call()[1]
+        self.assertIn(f"Not read to the end: {reread.LISTED + 6}\n", out)
+        self.assertIn("and 6 more", out)
 
     def test_a_restored_backup_can_be_handled_again(self):
         before = self.dump()
@@ -164,7 +245,7 @@ class Reread(unittest.TestCase):
         self.refused("has not opened this database")
 
     def test_the_way_back_is_shown_before_the_marks_go(self):
-        with mock.patch.object(reread, "clear_marks", side_effect=OSError("stop")):
+        with mock.patch.object(reread, "reset_marks", side_effect=OSError("stop")):
             code, out = self.call("--run")
         self.assertEqual(code, 1)
         self.assertIn("To go back", out)

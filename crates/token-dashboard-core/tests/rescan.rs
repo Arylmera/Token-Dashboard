@@ -232,7 +232,10 @@ fn a_reread_keeps_the_rows_of_a_missing_transcript() {
     fs::remove_file(&gone).unwrap();
     Connection::open(&fx.db)
         .unwrap()
-        .execute("DELETE FROM files WHERE path LIKE '%s1.jsonl'", [])
+        .execute(
+            "UPDATE files SET bytes_read = 0 WHERE path LIKE '%s1.jsonl'",
+            [],
+        )
         .unwrap();
     init_db(&fx.db).unwrap();
     let stats = scan_dir(&fx.proj_root, &fx.db).unwrap();
